@@ -12,8 +12,9 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 
 /// @title GuardrailWallet (F1)
 /// @notice Holds the funds and is itself the borrower on the lending pool. The agent key can only call
-/// three typed rescue actions (repay, supplyCollateral, deleverage), none of which can lower the health factor, each capped per token (max per tx, max per UTC day) and limited to
-/// allowlisted pools, swappers and tokens. Every action keeps funds inside this wallet or the pool position.
+/// three typed rescue actions (repay, supplyCollateral, deleverage), none of which can lower the health
+/// factor. Each is capped per token (max per tx, max per UTC day) and limited to allowlisted pools,
+/// swappers and tokens. Every action keeps funds inside this wallet or the pool position.
 /// There is deliberately no generic execute(). Owner: policy, withdraw, pause, unpause.
 /// Watchdog: pause only.
 contract GuardrailWallet is Ownable, Pausable {
