@@ -16,3 +16,10 @@ test("divergence compares percent moves, not absolute prices", () => {
   assert.equal(Math.round(d.gapPct), 40);
   assert.equal(divergence(2925, 3000, 1517, 1517).flagged, false); // -2.5% gap under the 3% threshold
 });
+
+test("divergence threshold: just over 3% gap flags, just under does not; both directions", () => {
+  assert.equal(divergence(96.9, 100, 100, 100).flagged, true);
+  assert.equal(divergence(97.1, 100, 100, 100).flagged, false);
+  assert.equal(divergence(100, 100, 96.9, 100).flagged, true, "uniswap crash, oracle flat");
+  assert.equal(divergence(103.1, 100, 100, 100).flagged, true, "oracle pumped");
+});

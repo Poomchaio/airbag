@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { check, rescue, simulate, type State } from "../src/safety.ts";
+import { config } from "../src/config.ts";
+import { check, maxAmount, rescue, simulate, type State } from "../src/safety.ts";
 import { rulePlan, type Proposal } from "../src/planner.ts";
 
 const WETH = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
@@ -84,4 +85,82 @@ test("check: oracle divergence blocks swap and requires acknowledgement", () => 
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.5 }), s, d).ok, false, "needs confidence >= 0.6");
   assert.equal(check(p({ signals: ["oracle_divergence"] }), s, d).ok, true);
   assert.equal(check(rulePlan(s, true), s, d).ok, true, "rule plan acknowledges divergence itself");
+});
+
+// Emergency floor (index.ts builds this exact proposal from rescue(); no planner / LLM involved).
+const emergency = (s: State, div: boolean): Proposal | null => {
+  const r = rescue(s, config.emergencyTargetHf, !div);
+  return r && p({ action: r.action, asset: r.action === "repay" ? s.debtAsset : s.collAsset, amount: String(r.amount), confidence: 1, signals: div ? ["emergency_floor", "oracle_divergence"] : ["emergency_floor"] });
+};
+
+test("emergency floor: every HF < 1.1 state yields a capped rescue that passes check and lifts HF", () => {
+  for (let price = 1700; price <= 2060; price += 20) {
+    for (const div of [false, true]) {
+      const s = state(price);
+      assert.ok(s.hf < config.emergencyHf);
+      const e = emergency(s, div)!;
+      assert.ok(e, `price ${price} div ${div}: no rescue`);
+      if (div) assert.notEqual(e.action, "swap_to_stable", "no deleverage under divergence");
+      assert.ok(Number(e.amount) <= maxAmount(s, e.action as "repay") + 1e-12, "within caps");
+      const v = check(e, s, { ...ctx, divergence: div });
+      assert.ok(v.ok && v.hfAfter! > s.hf, `price ${price} div ${div}: ${JSON.stringify(v)}`);
+    }
+  }
+});
+
+test("emergency floor holds (no tx) when caps and idle funds are exhausted", () => {
+  const s = state(1800, { idleColl: 0, idleDebt: 0, capColl: { maxPerTx: 1, remaining: 0 } });
+  assert.equal(emergency(s, false), null);
+});
+
+test("cooldown: 60s boundary, applies to emergency proposals too", () => {
+  const s = state(1800);
+  const e = emergency(s, false)!;
+  const at = (ago: number) => check(e, s, { ...ctx, lastActionMs: ctx.nowMs - ago });
+  assert.match(String((at(59_999) as { reason: string }).reason), /cooldown/);
+  assert.equal(at(60_000).ok, true);
+  assert.equal(at(0).ok, false, "same tick");
+});
+
+test("caps: amount bounded by min(maxPerTx, remaining daily cap, idle, debt / collateral)", () => {
+  const ok = (prop: Partial<Proposal>, over: Partial<State> = {}) => check(p(prop), state(2400, over), ctx).ok;
+  // repay: maxPerTx 500
+  assert.equal(ok({ amount: "500" }), true);
+  assert.equal(ok({ amount: "500.000001" }), false);
+  // repay: daily remaining below maxPerTx
+  assert.equal(ok({ amount: "300" }, { capDebt: { maxPerTx: 500, remaining: 200 } }), false);
+  assert.equal(ok({ amount: "200" }, { capDebt: { maxPerTx: 500, remaining: 200 } }), true);
+  assert.equal(ok({ amount: "1" }, { capDebt: { maxPerTx: 500, remaining: 0 } }), false, "daily cap spent");
+  // supply: maxPerTx 1 mWETH, idle 2
+  assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "1" }), true);
+  assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "1.000001" }), false);
+  assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "0.5" }, { idleColl: 0.4 }), false, "idle collateral");
+  assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "0.5" }, { capColl: { maxPerTx: 1, remaining: 0.4 } }), false);
+  // deleverage shares the collateral cap
+  assert.equal(ok({ action: "swap_to_stable", asset: WETH, amount: "1.5" }, { hf: 1.4 }), false);
+});
+
+test("rescue never sizes above the caps it was given", () => {
+  for (const remaining of [0.1, 0.5, 3]) {
+    for (const price of [1800, 2400, 2700]) {
+      const s = state(price, { capColl: { maxPerTx: 1, remaining }, capDebt: { maxPerTx: 500, remaining: remaining * 100 } });
+      const r = rescue(s, 1.8, true);
+      if (r) assert.ok(r.amount <= maxAmount(s, r.action), `${r.action} ${r.amount} at remaining ${remaining}`);
+    }
+  }
+});
+
+test("deleverage is simulated at the wallet's oracle floor (worst-case fill), not at oracle price", () => {
+  const s = state(2700);
+  const atFloor = 2700 * (1 - s.slippageBps / 10_000); // what minOutFloor guarantees
+  assert.equal(simulate(s, "swap_to_stable", 1).hf.toFixed(6), (((27_000 - 2700) * 0.8) / (15_000 - atFloor)).toFixed(6));
+});
+
+test("divergence: swap refused even with acknowledgement and full confidence; repay needs both", () => {
+  const s = state(2400);
+  const d = { ...ctx, divergence: true };
+  assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5", signals: ["oracle_divergence"], confidence: 1 }), s, d).ok, false);
+  assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.6 }), s, d).ok, true, "0.6 boundary passes");
+  assert.equal(check(p({ signals: ["ORACLE_DIVERGENCE"], confidence: 1 }), s, d).ok, false, "exact signal only");
+  assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.59 }), s, d).ok, false);
 });

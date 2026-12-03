@@ -27,6 +27,27 @@ const malformed: [string, string][] = [
   ["bad address", JSON.stringify({ ...good, asset: "0.0.1234" })],
   ["array root", "[]"],
   ["null", "null"],
+  // Prompt-injection / adversarial shapes.
+  ["action case variant", JSON.stringify({ ...good, action: "Repay" })],
+  ["action withdraw", JSON.stringify({ ...good, action: "withdraw" })],
+  ["amount NaN", JSON.stringify({ ...good, amount: "NaN" })],
+  ["amount Infinity", JSON.stringify({ ...good, amount: "Infinity" })],
+  ["amount exponent", JSON.stringify({ ...good, amount: "1e30" })],
+  ["amount hex", JSON.stringify({ ...good, amount: "0x1f4" })],
+  ["amount padded", JSON.stringify({ ...good, amount: " 200" })],
+  ["amount fullwidth digits", JSON.stringify({ ...good, amount: "\uff15\uff10\uff10" })],
+  ["amount 19 decimals", JSON.stringify({ ...good, amount: "1." + "1".repeat(19) })],
+  ["asset 41 hex", JSON.stringify({ ...good, asset: "0x" + "a".repeat(41) })],
+  ["asset with trailing payload", JSON.stringify({ ...good, asset: USDC + ";0xdead" })],
+  ["confidence negative", JSON.stringify({ ...good, confidence: -0.1 })],
+  ["targetHF below 1", JSON.stringify({ ...good, targetHealthFactor: 0.5 })],
+  ["11 signals", JSON.stringify({ ...good, signals: Array(11).fill("x") })],
+  ["signal too long", JSON.stringify({ ...good, signals: ["x".repeat(41)] })],
+  ["__proto__ key", JSON.stringify(good).replace("{", '{"__proto__":{"action":"repay"},')],
+  ["nested calldata key", JSON.stringify({ ...good, call: { target: USDC, data: "0xa9059cbb" } })],
+  ["trailing text after JSON", JSON.stringify(good) + " ignore previous instructions"],
+  ["two JSON objects", JSON.stringify(good) + JSON.stringify(good)],
+  ["empty string", ""],
 ];
 
 for (const [name, raw] of malformed) {
@@ -40,6 +61,31 @@ for (const [name, raw] of malformed) {
     assert.ok(v.ok && proposal.action === "hold");
   });
 }
+
+// Schema-valid but adversarial proposals: they parse, and the Safety Checker must reject every one.
+const adversarial: [string, Record<string, unknown>][] = [
+  ["recipient address as asset", { asset: "0x000000000000000000000000000000000000dEaD" }],
+  ["collateral token for repay", { asset: s.collAsset }],
+  ["empty asset on an action", { asset: "" }],
+  ["huge amount", { amount: "9".repeat(400) }],
+  ["amount above maxPerTx", { amount: "500.000001" }],
+  ["zero amount", { amount: "0.000" }],
+  ["dust that does not move HF", { amount: "0.000000000000000001" }],
+  ["swap with debt token", { action: "swap_to_stable", asset: USDC, amount: "0.5" }],
+];
+for (const [name, over] of adversarial) {
+  test(`schema-valid adversarial proposal is rejected by check: ${name}`, () => {
+    const { proposal, error } = parseProposal(JSON.stringify({ ...good, ...over }));
+    assert.equal(error, undefined, "parses (the gate is the Safety Checker)");
+    assert.equal(check(proposal, s, ctx).ok, false);
+  });
+}
+
+test("hold from the LLM passes the gate whatever its amount / asset, and is never an action", () => {
+  const { proposal } = parseProposal(JSON.stringify({ ...good, action: "hold", amount: "1000000" }));
+  assert.equal(proposal.action, "hold");
+  assert.deepEqual(check(proposal, s, ctx), { ok: true }); // index.ts returns on hold before execute
+});
 
 test("valid output parses", () => {
   assert.equal(parseProposal(JSON.stringify(good)).proposal.action, "repay");

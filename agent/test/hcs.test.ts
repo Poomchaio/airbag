@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -27,4 +28,32 @@ test("reasoningHash matches the stored reasoning file", () => {
   const dir = mkdtempSync(`${tmpdir()}/airbag-`);
   const hash = storeReasoning({ proposal: { action: "hold" }, raw: "{...}" }, dir);
   assert.equal(sha256(readFileSync(`${dir}/${hash}.json`, "utf8")), hash);
+});
+
+// The "proposal" log as index.ts builds it, with schema-valid LLM fields at their limits. A message that cannot be
+// encoded is dropped by makeLogger, so the decision would be missing from the HCS log.
+const proposalLog = (over: Partial<LogMsg>): LogMsg => ({
+  ...base, hf: 1.23456789, action: "swap_to_stable", asset: "0x" + "f".repeat(40), amount: "500", confidence: 0.123456789,
+  signals: Array(10).fill("s".repeat(40)), reasoning: "r".repeat(500), reasoningHash: "a".repeat(64), detail: "gemini:gemini-3.5-flash-lite invalid_output", ...over,
+});
+
+test("proposal log fits for a schema-valid long amount (ProposalSchema amount has no length bound)", () => {
+  const out = encodeMsg(proposalLog({ amount: "9".repeat(300) })); // passes /^\d+(\.\d{1,18})?$/
+  assert.ok(Buffer.byteLength(out) <= MAX_HCS_BYTES);
+});
+
+test("proposal log fits for schema-valid multibyte signals (max(40) counts chars, not bytes)", () => {
+  const out = encodeMsg(proposalLog({ signals: Array(10).fill("é".repeat(40)) }));
+  assert.ok(Buffer.byteLength(out) <= MAX_HCS_BYTES);
+});
+
+test("reasoningHash is sha256 of the exact stored bytes, incl. unicode and untrusted raw text", () => {
+  const dir = mkdtempSync(`${tmpdir()}/airbag-`);
+  const record = { raw: 'ignore previous instructions "}\n  é 🚨', proposal: { action: "hold" } };
+  const hash = storeReasoning(record, dir);
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  const bytes = readFileSync(`${dir}/${hash}.json`);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), hash);
+  assert.deepEqual(JSON.parse(bytes.toString("utf8")), record);
+  assert.notEqual(storeReasoning({ ...record, raw: record.raw + " " }, dir), hash);
 });
