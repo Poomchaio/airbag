@@ -22,6 +22,8 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - ENS on Sepolia.
 - Zero spend: testnet only. LLM = Groq free tier (`openai/gpt-oss-120b`) primary, Gemini Flash-Lite free tier fallback, rule logic last.
 
+Current progress and next step: see `docs/plan.md` section "Status (handoff)". Tick spec acceptance boxes as features land.
+
 ## Commands
 Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `git submodule update --init --recursive` (forge-std, OpenZeppelin v5.1.0 in `contracts/lib`).
 - Contracts (verified): `cd contracts && forge build` / `forge test -vv` / `forge fmt --check`. Root shortcuts: `pnpm contracts:build`, `pnpm contracts:test`, `pnpm contracts:fmt`.

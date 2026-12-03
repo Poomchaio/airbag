@@ -44,10 +44,10 @@ The pool follows the Aave v2 interface, so pointing the agent at a real Aave v2 
 
 ## Acceptance criteria
 
-- [ ] Repay via Guardrail Wallet raises HF, tx on HashScan
-- [ ] Supply collateral via Guardrail Wallet raises HF
-- [ ] (Should) Deleverage via Guardrail Wallet: atomic withdraw + swap + repay raises HF, with oracle-floored `minOut` check
-- [ ] Pool and swap addresses come from config
+- [ ] Repay via Guardrail Wallet raises HF, tx on HashScan (HF raise proven in tests; testnet tx pending Day 2 agent)
+- [x] Supply collateral via Guardrail Wallet raises HF
+- [x] (Should) Deleverage via Guardrail Wallet: atomic withdraw + swap + repay raises HF, with oracle-floored `minOut` check
+- [x] Pool and swap addresses come from config
 
 ## Out of scope
 

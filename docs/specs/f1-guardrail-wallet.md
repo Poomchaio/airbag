@@ -77,15 +77,15 @@ Blocked actions revert. The agent logs the revert reason to HCS (F4), which trig
 
 ## Acceptance criteria
 
-- [ ] Agent action within limits executes and emits `ActionExecuted`
-- [ ] Amount > `maxPerTx` reverts
-- [ ] Cumulative amount > `dailyCap` in same day reverts
-- [ ] Non-allowlisted pool, swapper or token reverts (a pool is not accepted as a swapper and vice versa)
-- [ ] Agent cannot call `withdraw` or move funds to any other address
-- [ ] Agent cannot lower HF; deleverage with minOut below the oracle floor, a short fill, or a worse HF reverts
-- [ ] When paused, all agent actions revert; watchdog can pause, cannot unpause
-- [ ] Foundry tests cover every line above
-- [ ] Deployed on Hedera testnet, visible on HashScan
+- [x] Agent action within limits executes and emits `ActionExecuted`
+- [x] Amount > `maxPerTx` reverts
+- [x] Cumulative amount > `dailyCap` in same day reverts
+- [x] Non-allowlisted pool, swapper or token reverts (a pool is not accepted as a swapper and vice versa)
+- [x] Agent cannot call `withdraw` or move funds to any other address
+- [x] Agent cannot lower HF; deleverage with minOut below the oracle floor, a short fill, or a worse HF reverts
+- [x] When paused, all agent actions revert; watchdog can pause, cannot unpause
+- [x] Foundry tests cover every line above
+- [x] Deployed on Hedera testnet, visible on HashScan
 
 ## Out of scope
 

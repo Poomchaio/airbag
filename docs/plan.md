@@ -31,7 +31,7 @@ Source: ethglobal.com/events/agenticmarkets/info/details and /prizes (read 2026-
 - [ ] Demo video showing the agent deciding and acting
 - Suggested by partner:
   - [ ] Reacts to live data: oracle prices, news, onchain events (F2)
-  - [ ] Guardrails: spending limits (F1), one-click pause (F5). Human approval queue not built
+  - [x] Guardrails: spending limits (F1, done). One-click pause UI (F5) pending. Human approval queue not built
   - [ ] Decision audit trail on HCS (F4)
   - [ ] Multiple agents coordinating (F2: market watcher, rescue planner, safety checker)
   - [ ] Pays for its own data via x402 (F8, last priority)
@@ -126,6 +126,31 @@ Commit after every working step (rule: no big single commits).
 6. D2 rule-bot comparison
 
 Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 control panel, F6 D1 + D3, Uniswap oracle cross-check.
+
+## Status (handoff)
+
+Updated 2026-12-03 end of Day 1. Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
+
+| Feature | Status | Evidence |
+|---|---|---|
+| F1 Guardrail Wallet | Done | 64 Foundry tests pass; deployed to Hedera testnet, wallet `0xaEF2bE46d071Ba806c3Ed084C4E4C098BCFDc9C6` (contract 0.0.11713153) |
+| F3 Position Rescue Actions | Contracts done | repay / supply / atomic deleverage tested; no testnet rescue tx yet (needs F2) |
+| F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate verified on anvil; testnet only `sim:status` run so far |
+| F2 Liquidation Defense Agents | Next (Day 2) | not started |
+| F4 Decision Log & Auto-Pause | Day 2 | not started |
+| F5 Owner Control Panel | Day 3 | not started |
+| F7 ENS Agent Profile | Day 3, after F5 | not started |
+| F8 Paid Data (x402) | Last, only if time | not started |
+| README / FEEDBACK.md / video | Day 4 | not started |
+
+Testnet deployment: addresses in `contracts/deployments/296.json`. Accounts (public): owner `0x5de86640248ffd7f48ff5859ab7970ced832cf5e`, agent `0xbcfb201e43089b5f2ed28124027c7535135f0aee`, watchdog `0x9b893a11ce227feef03b1a9e49738d89c1eb3f30`, liquidator `0x49d5931c88d3c3bdb3cbb2e15c5a631cc989dc7b`. Owner and liquidator keys are in Foundry keystores `airbag-owner` / `airbag-liquidator`; root `.env` holds public addresses only.
+
+Day 2 needs from the owner (via secure prompt, never chat): Groq API key, optional Gemini API key, agent private key (goes only into `agent/.env`).
+
+Day 2 notes from Day 1 reviews:
+- Rescue Planner must send `minOut >= wallet.minOutFloor(...)` for deleverage; event kinds are REPAY, SUPPLY, DELEVERAGE (+ `Deleveraged` event with received / repaid).
+- Deleverage cannot rescue once HF is already near 1 (pool blocks the withdraw step); fall back to repay / supply.
+- 40% crash takes HF 1.6 -> 0.96. Full rescue at 40% uses the whole 2000 mUSDC daily cap plus a 2 mWETH supply (HF ~1.33). Run `seed` between demo takes.
 
 ## Open questions
 
