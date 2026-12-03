@@ -1,0 +1,96 @@
+// F4 decision log: one HCS topic, a `type` field per message. Messages stay < 1024 bytes (one HCS chunk);
+// full reasoning is stored locally under data/reasoning/<sha256>.json and referenced by reasoningHash,
+// so anyone holding the file can prove it matches what was logged onchain.
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { Client, PrivateKey, TopicMessageSubmitTransaction } from "@hashgraph/sdk";
+import { DATA_DIR } from "./config.ts";
+
+export const MAX_HCS_BYTES = 1024;
+
+export type LogType = "trigger" | "proposal" | "verdict" | "action" | "blocked" | "alert" | "payment" | "pause";
+
+export type LogFields = {
+  hf?: number;
+  action?: string;
+  amount?: string;
+  asset?: string;
+  confidence?: number;
+  reasoningHash?: string;
+  reasoning?: string;
+  signals?: string[];
+  detail?: string; // trigger reasons, verdict ("approved" / "rejected: ..."), revert reason, alert kind
+  tx?: string;
+};
+
+export type LogMsg = { v: 1; type: LogType; agent: string; ts: string } & LogFields;
+
+export const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+/** Writes the full reasoning record; returns its sha256 (the file name and the HCS reasoningHash). */
+export function storeReasoning(record: unknown, dir = `${DATA_DIR}/reasoning`): string {
+  const text = JSON.stringify(record, null, 2);
+  const hash = sha256(text);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(`${dir}/${hash}.json`, text);
+  return hash;
+}
+
+/** JSON-encodes a message under MAX_HCS_BYTES: reasoning is capped at 300 chars, then trimmed (then detail) to fit. */
+export function encodeMsg(msg: LogMsg): string {
+  const m = { ...msg };
+  if (m.reasoning) m.reasoning = m.reasoning.slice(0, 300);
+  for (const field of ["reasoning", "detail"] as const) {
+    while (Buffer.byteLength(JSON.stringify(m)) > MAX_HCS_BYTES && m[field]) {
+      m[field] = m[field]!.slice(0, Math.floor(m[field]!.length * 0.8));
+    }
+  }
+  const out = JSON.stringify(m);
+  if (Buffer.byteLength(out) > MAX_HCS_BYTES) throw new Error(`HCS message ${Buffer.byteLength(out)} bytes > ${MAX_HCS_BYTES}`);
+  return out;
+}
+
+export type Logger = ((type: LogType, fields?: LogFields) => void) & { flush: () => Promise<void> };
+
+/**
+ * Every message goes to stdout and data/hcs-local.jsonl (local mirror); with sink "hcs" it is also submitted to the topic.
+ * Submissions run in a serial queue so the watcher loop never waits on consensus, and order is kept.
+ * A failed submit is reported and never crashes the loop.
+ */
+export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?: string; accountId?: string; key?: string }): Logger {
+  let client: Client | undefined;
+  if (opts.sink === "hcs") {
+    if (!opts.topicId || !opts.accountId || !opts.key) throw new Error("HCS sink needs HCS_TOPIC_ID, AGENT_ACCOUNT_ID, AGENT_PRIVATE_KEY");
+    client = Client.forTestnet().setOperator(opts.accountId, PrivateKey.fromStringECDSA(opts.key));
+  }
+  mkdirSync(DATA_DIR, { recursive: true });
+  let queue = Promise.resolve();
+
+  const log = (type: LogType, fields: LogFields = {}) => {
+    let text: string;
+    try {
+      text = encodeMsg({ v: 1, type, agent: opts.agent, ts: new Date().toISOString(), ...fields });
+    } catch (e) {
+      console.error(`[hcs] dropped ${type}:`, (e as Error).message);
+      return;
+    }
+    console.log(`[${type}] ${text}`);
+    appendFileSync(`${DATA_DIR}/hcs-local.jsonl`, text + "\n");
+    if (!client) return;
+    queue = queue.then(async () => {
+      try {
+        const resp = await new TopicMessageSubmitTransaction().setTopicId(opts.topicId!).setMessage(text).execute(client!);
+        const receipt = await resp.getReceipt(client!);
+        console.log(`[hcs] ${type} -> topic ${opts.topicId} seq ${receipt.topicSequenceNumber}`);
+      } catch (e) {
+        console.error(`[hcs] submit failed for ${type}:`, (e as Error).message);
+      }
+    });
+  };
+  return Object.assign(log, {
+    flush: async () => {
+      await queue;
+      client?.close();
+    },
+  });
+}
