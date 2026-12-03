@@ -13,6 +13,7 @@ import {StubOracle} from "./utils/StubOracle.sol";
 contract GuardrailWalletTest is Base {
     event ActionExecuted(bytes32 indexed kind, address indexed target, address indexed token, uint256 amount);
     event Paused(address account);
+    event RiskProfileSet(uint256 triggerHf, uint256 targetHf);
     event Deleveraged(
         address indexed collateralAsset,
         uint256 collateralAmount,
@@ -163,6 +164,50 @@ contract GuardrailWalletTest is Base {
         vm.prank(agent);
         vm.expectRevert(GuardrailWallet.OracleNotSet.selector);
         wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
+    }
+
+    // ------------------------------------------------ risk profile (owner preference, read by the agent)
+
+    function test_RiskProfileDefaultsToBalanced() public view {
+        assertEq(wallet.triggerHf(), 1.5e18);
+        assertEq(wallet.targetHf(), 1.7e18);
+    }
+
+    function test_OwnerSetsRiskProfileAndEmits() public {
+        vm.expectEmit(address(wallet));
+        emit RiskProfileSet(1.8e18, 2e18);
+        vm.prank(owner);
+        wallet.setRiskProfile(1.8e18, 2e18);
+        assertEq(wallet.triggerHf(), 1.8e18);
+        assertEq(wallet.targetHf(), 2e18);
+    }
+
+    function test_RiskProfileBounds() public {
+        vm.startPrank(owner);
+        wallet.setRiskProfile(1.2e18, 3e18); // both edges are accepted
+        uint256[2][4] memory bad = [
+            [uint256(1.2e18 - 1), 1.4e18], // trigger below 1.2
+            [uint256(1.5e18), 1.5e18], // target == trigger
+            [uint256(1.7e18), 1.5e18], // target < trigger
+            [uint256(1.5e18), 3e18 + 1] // target above 3
+        ];
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.InvalidRiskProfile.selector, bad[i][0], bad[i][1]));
+            wallet.setRiskProfile(bad[i][0], bad[i][1]);
+        }
+        vm.stopPrank();
+        assertEq(wallet.triggerHf(), 1.2e18); // failed calls left the profile unchanged
+        assertEq(wallet.targetHf(), 3e18);
+    }
+
+    function test_OnlyOwnerSetsRiskProfile() public {
+        address[3] memory callers = [agent, watchdog, attacker];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.prank(callers[i]);
+            vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, callers[i]));
+            wallet.setRiskProfile(1.3e18, 1.4e18);
+        }
+        assertEq(wallet.triggerHf(), 1.5e18);
     }
 
     function test_ZeroOraclePriceRevertsWithNamedError() public {

@@ -28,6 +28,17 @@ The wallet itself is the borrower on the lending pool, so collateral and debt li
 | `allowedSwappers[address]` | Swap targets the agent may use (MockSwap). Nothing else |
 | `allowedTokens[token]` | Tokens the agent may touch |
 | `oracle`, `maxSlippageBps` | Price source and max slippage for deleverage: `minOut >= oracleQuote * (10000 - maxSlippageBps) / 10000` |
+| `triggerHf`, `targetHf` | Owner's risk profile (HF, 1e18 scaled). The agent reads both every tick: it starts acting below `triggerHf` and a rescue aims for `targetHf`. Storage only, no onchain enforcement on agent actions. Rule: `1.2 <= triggerHf < targetHf <= 3.0`. Default Balanced (1.5 / 1.7) |
+
+### Risk profile presets (UI, F5)
+
+| Preset | `triggerHf` | `targetHf` |
+|---|---|---|
+| Conservative | 1.8 | 2.0 |
+| Balanced (default) | 1.5 | 1.7 |
+| Aggressive | 1.3 | 1.4 |
+
+The emergency floor (HF < 1.1 -> repay to 1.3 without the LLM) stays fixed in agent code; `triggerHf >= 1.2` keeps the owner band above it. Only the owner can change the profile; `seed` (F6) does not reset it.
 
 ## Interface (draft)
 
@@ -46,6 +57,7 @@ function setSwapper(address swapper, bool allowed) external onlyOwner;
 function setToken(address token, bool allowed) external onlyOwner;
 function resetSpent(address token) external onlyOwner; // clear the agent's daily counter (demo re-runs)
 function setSlippageGuard(address oracle, uint256 maxSlippageBps) external onlyOwner; // maxSlippageBps <= 2000 (20%)
+function setRiskProfile(uint256 triggerHf, uint256 targetHf) external onlyOwner; // 1.2e18 <= trigger < target <= 3e18, else InvalidRiskProfile
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
 function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps
 function ownerRepay(address pool, address asset, uint256 amount) external onlyOwner;              // exit path, no caps, works while paused
@@ -58,11 +70,15 @@ function unpause() external onlyOwner;
 // Views
 function spentToday(address token) external view returns (uint256); // agent spend in the current UTC day
 function minOutFloor(address tokenIn, address tokenOut, uint256 amountIn) external view returns (uint256);
+function triggerHf() external view returns (uint256); // default 1.5e18
+function targetHf() external view returns (uint256);  // default 1.7e18
 
 // Events
 event ActionExecuted(bytes32 kind, address target, address token, uint256 amount);
 event Paused(address by);
 event Deleveraged(address collateralAsset, uint256 collateralAmount, address debtAsset, uint256 received, uint256 repaid); // with ActionExecuted(DELEVERAGE); sale price for the HCS log
+event RiskProfileSet(uint256 triggerHf, uint256 targetHf);
+error InvalidRiskProfile(uint256 triggerHf, uint256 targetHf);
 ```
 
 No agent action can lower the health factor: repay and supply always raise it, deleverage checks it. There is no standalone withdraw or swap for the agent (a compromised key could otherwise walk HF down within caps and get the wallet liquidated, or donate funds through a bad swap).
@@ -84,8 +100,9 @@ Blocked actions revert. The agent logs the revert reason to HCS (F4), which trig
 - [x] Agent cannot call `withdraw` or move funds to any other address
 - [x] Agent cannot lower HF; deleverage with minOut below the oracle floor, a short fill, or a worse HF reverts
 - [x] When paused, all agent actions revert; watchdog can pause, cannot unpause
+- [x] Owner sets the risk profile (`triggerHf` < `targetHf`, within 1.2-3.0); agent, watchdog and others revert; default Balanced 1.5 / 1.7
 - [x] Foundry tests cover every line above
-- [x] Deployed on Hedera testnet, visible on HashScan
+- [x] Deployed on Hedera testnet, visible on HashScan (the current testnet wallet predates the risk profile; redeploy needed)
 
 ## Out of scope
 

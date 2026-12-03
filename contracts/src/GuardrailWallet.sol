@@ -15,7 +15,7 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 /// three typed rescue actions (repay, supplyCollateral, deleverage), none of which can lower the health
 /// factor. Each is capped per token (max per tx, max per UTC day) and limited to allowlisted pools,
 /// swappers and tokens. Every action keeps funds inside this wallet or the pool position.
-/// There is deliberately no generic execute(). Owner: policy, withdraw, pause, unpause.
+/// There is deliberately no generic execute(). Owner: policy, risk profile, withdraw, pause, unpause.
 /// Watchdog: pause only.
 contract GuardrailWallet is Ownable, Pausable {
     using SafeERC20 for IERC20;
@@ -26,6 +26,8 @@ contract GuardrailWallet is Ownable, Pausable {
     uint256 private constant BPS = 10_000;
     uint256 public constant MAX_SLIPPAGE_BPS = 2_000; // owner can loosen the deleverage floor to 20% at most
     uint256 private constant VARIABLE_RATE = 2;
+    uint256 public constant MIN_TRIGGER_HF = 1.2e18; // stays above the agent's fixed emergency floor (HF 1.1)
+    uint256 public constant MAX_TARGET_HF = 3e18;
 
     struct Policy {
         uint256 maxPerTx;
@@ -38,6 +40,11 @@ contract GuardrailWallet is Ownable, Pausable {
     /// @notice Price source for the deleverage min-out floor, and the max slippage below the oracle quote.
     IPriceOracle public oracle;
     uint256 public maxSlippageBps;
+
+    /// @notice Owner's risk preference, HF scaled 1e18. Read by the agent every tick; not enforced onchain.
+    /// triggerHf: the agent starts acting below it. targetHf: the HF a rescue aims for. Default "Balanced".
+    uint256 public triggerHf = 1.5e18;
+    uint256 public targetHf = 1.7e18;
 
     mapping(address token => Policy) public policy;
     mapping(address pool => bool) public allowedPools;
@@ -62,6 +69,7 @@ contract GuardrailWallet is Ownable, Pausable {
     error PriceUnavailable(address asset);
     error InvalidSlippage();
     error HealthFactorNotImproved(uint256 before, uint256 after_);
+    error InvalidRiskProfile(uint256 triggerHf, uint256 targetHf);
 
     event ActionExecuted(bytes32 indexed kind, address indexed target, address indexed token, uint256 amount);
     /// @notice Extra detail for deleverage: the sale price is received / collateralAmount.
@@ -77,6 +85,7 @@ contract GuardrailWallet is Ownable, Pausable {
     event SwapperSet(address indexed swapper, bool allowed);
     event TokenSet(address indexed token, bool allowed);
     event SlippageGuardSet(address indexed oracle, uint256 maxSlippageBps);
+    event RiskProfileSet(uint256 triggerHf, uint256 targetHf);
     event SpentReset(address indexed token);
     event Withdrawn(address indexed token, uint256 amount, address indexed to);
     // Paused(address account) / Unpaused(address account) come from OpenZeppelin Pausable.
@@ -194,6 +203,16 @@ contract GuardrailWallet is Ownable, Pausable {
         oracle = IPriceOracle(oracle_);
         maxSlippageBps = maxSlippageBps_;
         emit SlippageGuardSet(oracle_, maxSlippageBps_);
+    }
+
+    /// @notice Set the HF band the agent works in. Requires MIN_TRIGGER_HF <= trigger < target <= MAX_TARGET_HF.
+    function setRiskProfile(uint256 triggerHf_, uint256 targetHf_) external onlyOwner {
+        if (triggerHf_ < MIN_TRIGGER_HF || targetHf_ <= triggerHf_ || targetHf_ > MAX_TARGET_HF) {
+            revert InvalidRiskProfile(triggerHf_, targetHf_);
+        }
+        triggerHf = triggerHf_;
+        targetHf = targetHf_;
+        emit RiskProfileSet(triggerHf_, targetHf_);
     }
 
     function withdraw(address token, uint256 amount, address to) external onlyOwner {
