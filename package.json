@@ -12,5 +12,12 @@
     "seed": "bash contracts/script/sim.sh seed",
     "liquidate": "bash contracts/script/sim.sh liquidate",
     "sim:status": "bash contracts/script/sim.sh status"
+  },
+  "pnpm": {
+    "overrides": {
+      "protobufjs": "^8.6.6",
+      "@grpc/grpc-js": "^1.13.6",
+      "ws": "^8.23.0"
+    }
   }
 }
