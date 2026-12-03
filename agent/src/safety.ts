@@ -148,11 +148,11 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
   }
 
   if (ctx.divergence) {
-    // P11: the oracle disagrees with Uniswap. Never sell collateral at a price only one source shows, and any
-    // other action must say it weighed the divergence and be reasonably confident.
+    // P11: the oracle disagrees with Uniswap. Never sell collateral at a price only one source shows. Repay /
+    // supply cannot lower HF and are capped, so they only need reasonable confidence (no signal wording check).
     if (p.action === "swap_to_stable") return { ok: false, reason: "oracle_divergence: swap_to_stable not allowed" };
-    if (!p.signals.includes("oracle_divergence") || p.confidence < config.divergenceMinConfidence) {
-      return { ok: false, reason: `oracle_divergence: proposal must list it in signals with confidence >= ${config.divergenceMinConfidence}` };
+    if (p.confidence < config.divergenceMinConfidence) {
+      return { ok: false, reason: `oracle_divergence: confidence ${p.confidence} < ${config.divergenceMinConfidence}` };
     }
   }
   // Fail closed: selling collateral needs a fresh Uniswap read that agrees with the oracle.

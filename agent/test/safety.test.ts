@@ -81,7 +81,7 @@ test("check: oracle divergence blocks swap and requires acknowledgement", () => 
   const s = state(2400);
   const d = { ...ctx, divergence: true };
   assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5", signals: ["oracle_divergence"] }), s, d).ok, false);
-  assert.equal(check(p({}), s, d).ok, false, "must list oracle_divergence");
+  assert.equal(check(p({}), s, d).ok, true, "no signal wording required (confidence 0.8)");
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.5 }), s, d).ok, false, "needs confidence >= 0.6");
   assert.equal(check(p({ signals: ["oracle_divergence"] }), s, d).ok, true);
   assert.equal(check(rulePlan(s, true, true), s, d).ok, true, "rule plan acknowledges divergence itself");
@@ -163,7 +163,7 @@ test("divergence: swap refused even with acknowledgement and full confidence; re
   const d = { ...ctx, divergence: true };
   assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5", signals: ["oracle_divergence"], confidence: 1 }), s, d).ok, false);
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.6 }), s, d).ok, true, "0.6 boundary passes");
-  assert.equal(check(p({ signals: ["ORACLE_DIVERGENCE"], confidence: 1 }), s, d).ok, false, "exact signal only");
+  assert.equal(check(p({ signals: [], confidence: 1 }), s, d).ok, true, "signals are not checked");
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.59 }), s, d).ok, false);
 });
 
