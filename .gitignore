@@ -18,3 +18,6 @@ dist/
 coverage/
 .DS_Store
 *.log
+
+# agent runtime data (full reasoning files, local HCS mirror)
+agent/data/

@@ -1,0 +1,25 @@
+{
+  "name": "agent",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env src/index.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "hcs:create-topic": "node --env-file-if-exists=.env scripts/create-topic.ts",
+    "hcs:send-test": "node --env-file-if-exists=.env scripts/send-test.ts",
+    "hcs:verify": "node scripts/verify-reasoning.ts"
+  },
+  "dependencies": {
+    "@hashgraph/sdk": "2.81.0",
+    "viem": "2.58.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "7.0.2"
+  }
+}

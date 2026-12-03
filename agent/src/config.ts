@@ -1,0 +1,82 @@
+// Agent config. Secrets come from agent/.env (loaded by `node --env-file-if-exists=.env`); everything
+// else has a default here and an env override. Contract addresses come from contracts/deployments/<chainId>.json.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import type { Address, Hex } from "viem";
+
+const env = process.env;
+const num = (name: string, def: number) => (env[name] ? Number(env[name]) : def);
+
+export const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
+export const DATA_DIR = env.DATA_DIR ?? `${AGENT_DIR}data`;
+
+export const config = {
+  rpcUrl: env.RPC_URL ?? "http://127.0.0.1:8545",
+  // EVM signer: EVM_PRIVATE_KEY overrides AGENT_PRIVATE_KEY (use it on anvil with anvil's public account 1 key,
+  // so the real agent key never signs local txs). Startup checks the signer equals wallet.agent().
+  evmKey: (env.EVM_PRIVATE_KEY ?? env.AGENT_PRIVATE_KEY) as Hex | undefined,
+
+  // Loop and safety knobs (F2). Thresholds are code, not prompt.
+  tickSeconds: num("TICK_SECONDS", 15),
+  cooldownSeconds: num("ACTION_COOLDOWN_SECONDS", 60), // max 1 action per 60s per position
+  plannerIntervalSeconds: num("PLANNER_INTERVAL_SECONDS", 60), // planner runs on trigger, at most once per interval
+  triggerHf: 1.5,
+  emergencyHf: 1.1,
+  emergencyTargetHf: 1.3,
+  ruleTargetHf: 1.8,
+  hfDropTriggerPct: 10, // HF dropped >10% vs the 15 min high
+  divergencePct: 3, // oracle vs Uniswap % move gap
+  divergenceMinConfidence: 0.6,
+
+  // Planner: "llm" (Groq -> Gemini -> rules), "rules" (no LLM), "off" (no planner, emergency floor only).
+  planner: (env.PLANNER ?? "llm") as "llm" | "rules" | "off",
+  llmTimeoutMs: num("LLM_TIMEOUT_MS", 20_000),
+  llmProviders: [
+    {
+      name: "groq",
+      url: env.GROQ_URL ?? "https://api.groq.com/openai/v1/chat/completions",
+      model: env.GROQ_MODEL ?? "openai/gpt-oss-120b",
+      key: env.GROQ_API_KEY,
+      extra: { reasoning_effort: "low" },
+    },
+    {
+      name: "gemini",
+      // Gemini's OpenAI-compatible endpoint, so one adapter serves both providers.
+      url: env.GEMINI_URL ?? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      model: env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
+      key: env.GEMINI_API_KEY,
+      extra: {},
+    },
+  ],
+
+  // Uniswap v3 cross-check (P11): a real mainnet WETH/USDC 0.05% pool, read via a public RPC.
+  uniswap: {
+    rpcUrl: env.UNISWAP_RPC_URL ?? "https://ethereum-rpc.publicnode.com",
+    pool: (env.UNISWAP_POOL ?? "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640") as Address,
+    assetIsToken1: (env.UNISWAP_ASSET_TOKEN ?? "1") === "1", // WETH is token1 in that pool
+  },
+
+  // HCS decision log (F4). Sink "hcs" = Hedera testnet topic, "file" = data/hcs-local.jsonl.
+  // Default: file on anvil (31337), hcs elsewhere.
+  hcsSink: env.HCS_SINK as "hcs" | "file" | undefined,
+  hcsTopicId: env.HCS_TOPIC_ID,
+  hederaAccountId: env.AGENT_ACCOUNT_ID,
+  hederaKey: env.AGENT_PRIVATE_KEY,
+};
+
+export type Deployment = {
+  chainId: number;
+  agent: Address;
+  wallet: Address;
+  pool: Address;
+  swap: Address;
+  oracle: Address;
+  mWETH: Address;
+  mUSDC: Address;
+  unguarded: Address;
+};
+
+export function loadDeployment(chainId: number): Deployment {
+  const path = env.DEPLOYMENT_FILE ?? `${AGENT_DIR}../contracts/deployments/${chainId}.json`;
+  return JSON.parse(readFileSync(path, "utf8")) as Deployment;
+}
