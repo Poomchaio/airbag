@@ -47,6 +47,7 @@ function setToken(address token, bool allowed) external onlyOwner;
 function setSlippageGuard(address oracle, uint256 maxSlippageBps) external onlyOwner;
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
 function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps
+function transferOwnership(address newOwner) public onlyOwner; // reverts for the agent or watchdog address
 function pause() external;            // owner or watchdog
 function unpause() external onlyOwner;
 

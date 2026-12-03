@@ -74,7 +74,10 @@ contract GuardrailWallet is Ownable, Pausable {
     }
 
     constructor(address owner_, address agent_, address watchdog_) Ownable(owner_) {
-        if (agent_ == address(0) || watchdog_ == address(0) || agent_ == owner_ || agent_ == watchdog_) {
+        if (
+            agent_ == address(0) || watchdog_ == address(0) || agent_ == owner_ || watchdog_ == owner_
+                || agent_ == watchdog_
+        ) {
             revert InvalidRoles();
         }
         agent = agent_;
@@ -194,6 +197,12 @@ contract GuardrailWallet is Ownable, Pausable {
         if (borrowAmount > 0) {
             ILendingPool(pool).borrow(debtAsset, borrowAmount, VARIABLE_RATE, 0, address(this));
         }
+    }
+
+    /// @notice Ownership can never move to the agent or watchdog key (keeps the three roles separate).
+    function transferOwnership(address newOwner) public override onlyOwner {
+        if (newOwner == agent || newOwner == watchdog) revert InvalidRoles();
+        super.transferOwnership(newOwner);
     }
 
     function pause() external {

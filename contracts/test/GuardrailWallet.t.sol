@@ -231,6 +231,18 @@ contract GuardrailWalletTest is Base {
         vm.stopPrank();
     }
 
+    function test_OwnershipCannotMoveToAgentOrWatchdog() public {
+        vm.startPrank(owner);
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        wallet.transferOwnership(agent);
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        wallet.transferOwnership(watchdog);
+        address newOwner = makeAddr("newOwner");
+        wallet.transferOwnership(newOwner); // a fresh key is fine
+        vm.stopPrank();
+        assertEq(wallet.owner(), newOwner);
+    }
+
     function test_OwnerWithdrawsToAnyAddress() public {
         address cold = makeAddr("cold");
         vm.prank(owner);
@@ -245,6 +257,8 @@ contract GuardrailWalletTest is Base {
         new GuardrailWallet(owner, agent, address(0));
         vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
         new GuardrailWallet(owner, owner, watchdog); // agent must not be the owner
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        new GuardrailWallet(owner, agent, owner); // watchdog must not be the owner
         vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
         new GuardrailWallet(owner, agent, agent);
     }
