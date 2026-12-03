@@ -48,8 +48,8 @@ contract Deploy is Script {
         weth.mint(address(swapper), 500e18);
 
         GuardrailWallet wallet = new GuardrailWallet(deployer, agent, watchdog);
-        wallet.setTarget(address(pool), true);
-        wallet.setTarget(address(swapper), true);
+        wallet.setPool(address(pool), true);
+        wallet.setSwapper(address(swapper), true);
         wallet.setToken(address(weth), true);
         wallet.setToken(address(usdc), true);
         wallet.setPolicy(address(usdc), 500e6, 2_000e6);

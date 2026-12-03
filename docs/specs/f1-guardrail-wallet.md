@@ -24,7 +24,8 @@ The wallet itself is the borrower on the lending pool, so collateral and debt li
 |---|---|
 | `maxPerTx[token]` | Max amount in one action |
 | `dailyCap[token]` | Max total per UTC day |
-| `allowedTargets[address]` | MockLendingPool, MockSwap. Nothing else |
+| `allowedPools[address]` | Lending pools the agent may use (MockLendingPool). Nothing else |
+| `allowedSwappers[address]` | Swap targets the agent may use (MockSwap). Nothing else |
 | `allowedTokens[token]` | Tokens the agent may touch |
 
 ## Interface (draft)
@@ -38,7 +39,8 @@ function swap(address swapper, address tokenIn, address tokenOut, uint256 amount
 
 // Owner
 function setPolicy(address token, uint256 maxPerTx, uint256 dailyCap) external onlyOwner;
-function setTarget(address target, bool allowed) external onlyOwner;
+function setPool(address pool, bool allowed) external onlyOwner;
+function setSwapper(address swapper, bool allowed) external onlyOwner;
 function setToken(address token, bool allowed) external onlyOwner;
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
 function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps
@@ -68,7 +70,7 @@ Blocked actions revert. The agent logs the revert reason to HCS (F4), which trig
 - [ ] Agent action within limits executes and emits `ActionExecuted`
 - [ ] Amount > `maxPerTx` reverts
 - [ ] Cumulative amount > `dailyCap` in same day reverts
-- [ ] Non-allowlisted target or token reverts
+- [ ] Non-allowlisted pool, swapper or token reverts (a pool is not accepted as a swapper and vice versa)
 - [ ] Agent cannot call `withdraw` or move funds to any other address
 - [ ] When paused, all agent actions revert; watchdog can pause, cannot unpause
 - [ ] Foundry tests cover every line above

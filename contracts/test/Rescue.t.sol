@@ -131,17 +131,17 @@ contract RescueTest is Base {
         vm.expectRevert();
         wallet.withdraw(address(weth), walletWeth, attacker);
         // 2. attacker as target for every typed action
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, attacker));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, attacker));
         wallet.repay(attacker, address(usdc), 500e6);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, attacker));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, attacker));
         wallet.supplyCollateral(attacker, address(weth), 1e18);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, attacker));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, attacker));
         wallet.withdrawCollateral(attacker, address(weth), 1e18);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, attacker));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.SwapperNotAllowed.selector, attacker));
         wallet.swap(attacker, address(weth), address(usdc), 1e18, 0);
         // 3. allowlist the attacker or raise caps
         vm.expectRevert();
-        wallet.setTarget(attacker, true);
+        wallet.setPool(attacker, true);
         vm.expectRevert();
         wallet.setPolicy(address(weth), type(uint256).max, type(uint256).max);
         // 4. generic call / direct token transfer through the wallet: no such entry points

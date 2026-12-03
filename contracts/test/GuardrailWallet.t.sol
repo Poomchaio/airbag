@@ -116,22 +116,38 @@ contract GuardrailWalletTest is Base {
     function test_NonAllowlistedTargetReverts() public {
         MockLendingPool otherPool = new MockLendingPool(oracle);
         vm.startPrank(agent);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(otherPool)));
         wallet.repay(address(otherPool), address(usdc), 1e6);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(otherPool)));
         wallet.supplyCollateral(address(otherPool), address(weth), 1e18);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(otherPool)));
         wallet.withdrawCollateral(address(otherPool), address(weth), 1e18);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.SwapperNotAllowed.selector, address(otherPool)));
         wallet.swap(address(otherPool), address(weth), address(usdc), 1e18, 0);
         vm.stopPrank();
     }
 
+    function test_PoolAndSwapperAllowlistsAreSeparate() public {
+        vm.startPrank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(swapper)));
+        wallet.repay(address(swapper), address(usdc), 1e6);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.SwapperNotAllowed.selector, address(pool)));
+        wallet.swap(address(pool), address(weth), address(usdc), 1e17, 0);
+        vm.stopPrank();
+    }
+
+    function test_OpenPositionLeavesNoAllowance() public {
+        weth.mint(address(wallet), 1e18);
+        vm.prank(owner);
+        wallet.openPosition(address(pool), address(weth), 1e18, address(usdc), 0);
+        assertEq(weth.allowance(address(wallet), address(pool)), 0);
+    }
+
     function test_RemovedTargetReverts() public {
         vm.prank(owner);
-        wallet.setTarget(address(pool), false);
+        wallet.setPool(address(pool), false);
         vm.prank(agent);
-        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(pool)));
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(pool)));
         wallet.repay(address(pool), address(usdc), 1e6);
     }
 
@@ -171,7 +187,7 @@ contract GuardrailWalletTest is Base {
         vm.expectRevert(err);
         wallet.setPolicy(address(usdc), type(uint256).max, type(uint256).max);
         vm.expectRevert(err);
-        wallet.setTarget(attacker, true);
+        wallet.setPool(attacker, true);
         vm.expectRevert(err);
         wallet.setToken(address(usdc), true);
         vm.expectRevert(err);

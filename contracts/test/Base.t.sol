@@ -45,8 +45,8 @@ abstract contract Base is Test {
 
         wallet = new GuardrailWallet(owner, agent, watchdog);
         vm.startPrank(owner);
-        wallet.setTarget(address(pool), true);
-        wallet.setTarget(address(swapper), true);
+        wallet.setPool(address(pool), true);
+        wallet.setSwapper(address(swapper), true);
         wallet.setToken(address(weth), true);
         wallet.setToken(address(usdc), true);
         wallet.setPolicy(address(usdc), 500e6, 2_000e6);
