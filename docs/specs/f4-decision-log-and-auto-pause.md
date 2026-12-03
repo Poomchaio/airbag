@@ -53,7 +53,9 @@ What each type means (for the Watchdog, Day 3):
 | `verdict` | Safety Checker result for that proposal | `approved[, simulated HF x]` or `rejected: <reason>` |
 | `action` | Wallet tx succeeded | `tx` = EVM tx hash, `hf` = HF after |
 | `blocked` | Wallet refused: `eth_call` simulation reverted (nothing sent) or the tx reverted onchain | revert reason |
-| `alert` | `oracle_divergence` (on first flag), `uniswap_unavailable`, or a sent tx without a receipt in 60s | the kind + numbers |
+| `alert` | `oracle_divergence` (on first flag), `uniswap_unavailable`, a send that failed after simulation (`send status unknown`: RPC hiccup, not a wallet refusal), or a sent tx without a receipt in 60s | the kind + numbers |
+
+Error text in `detail` is viem's short message only, with any URL replaced by `<rpc>`: the topic is public and RPC URLs can embed API keys. The full error goes to stdout.
 
 `agent` is the Hedera account id on the `hcs` sink and the EVM signer address on the `file` sink.
 

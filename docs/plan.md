@@ -136,7 +136,7 @@ Updated 2026-12-03 end of Day 2 (agent). Start a new session by reading this sec
 | F1 Guardrail Wallet | Done | 64 Foundry tests pass; deployed to Hedera testnet, wallet `0xaEF2bE46d071Ba806c3Ed084C4E4C098BCFDc9C6` (contract 0.0.11713153) |
 | F3 Position Rescue Actions | Contracts done, agent drives them | repay / supply via the agent verified on anvil; no testnet rescue tx yet |
 | F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate verified on anvil; D1 with the agent verified on anvil; testnet only `sim:status` so far |
-| F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; 28 agent tests pass |
+| F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; review fix loop 1 done (fail-closed deleverage, cap headroom, never-dropped HCS messages); 74 agent tests pass |
 | F4 Decision Log & Auto-Pause | Logger done; Watchdog is Day 3 | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash |
 | F5 Owner Control Panel | Day 3 | not started |
 | F7 ENS Agent Profile | Day 3, after F5 | not started |

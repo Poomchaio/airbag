@@ -26,7 +26,8 @@ Coordination messages also go to HCS (F4), so the multi-agent flow is visible on
 
 - Planner only runs on triggers, not every tick: expected < 200 calls/day including dev and demo.
 - Both providers are called through their OpenAI-compatible chat endpoints (JSON mode); one small adapter with fallback order (`agent/src/planner.ts`). HTTP errors (429, 5xx) and timeouts fall through to the next provider, then to rule logic. Invalid output does not fall through: it becomes `hold`.
-- Planner runs at most once per 60s (`PLANNER_INTERVAL_SECONDS`) and not while the action cooldown is running.
+- Planner runs at most once per 60s (`PLANNER_INTERVAL_SECONDS`) and not while the action cooldown is running. After a `hold` it re-plans only when a new trigger appears, HF drops another 3%, or 10 min pass (`PLANNER_REPLAN_MINUTES`); after an action or a rejected proposal it re-plans next interval. Keeps a long divergence or a flat HF 1.0-1.5 from calling the LLM every minute.
+- The planner can take up to 2 x 20s. Afterwards the watcher re-reads the position and checks the proposal against that fresh state; if HF fell below 1.1 meanwhile, the proposal is rejected as `superseded` and the emergency floor runs. If the fresh read fails, the proposal is rejected.
 - Gemini free tier may use prompts for training. Fine: no secrets in prompts.
 - xAI Grok is not used: no reliable free API tier.
 
@@ -43,8 +44,9 @@ Coordination messages also go to HCS (F4), so the multi-agent flow is visible on
 - Market Watcher reads the lending pool oracle price AND the Uniswap pool price (Uniswap API or v3 pool read) for the same asset.
 - Divergence > 3%: flag `oracle_divergence`, alert (F4), Rescue Planner must justify any action. No blind repay on a price only one source shows.
 - Built (`agent/src/uniswap.ts`): reads `slot0` of the real Uniswap v3 USDC/WETH 0.05% pool on Ethereum mainnet (`UNISWAP_POOL`, `UNISWAP_RPC_URL`, default publicnode). The mock oracle ($3000) and the real market (~$1500) differ in absolute price, so the check compares **percent moves since a baseline** taken when the agent starts: `|oracle move % - Uniswap move %| > 3`.
+- Real ETH drifts, so the baseline is refreshed every hour (`UNISWAP_REBASE_MINUTES`) while the sources agree. Known limit: an oracle that lags the market by less than 3% per hour is not caught. The read runs in parallel with the chain read with a 4s timeout.
 - What "justify" means in code (Safety Checker): under divergence `swap_to_stable` is refused (never sell collateral at a price only one source shows), and repay / supply pass only if the proposal lists `oracle_divergence` in `signals` with `confidence >= 0.6`. The pool still liquidates on its own oracle, so repay / supply (value stays in the position) remain allowed. The emergency floor still fires (repay / supply only).
-- A failed Uniswap read marks it `unavailable` (one `alert`), the loop keeps running, and no divergence is flagged while it is down.
+- A failed Uniswap read marks it `unavailable` (one `alert`), the loop keeps running, and no divergence is flagged while it is down. Deleverage fails closed: `swap_to_stable` (planner, rules and emergency floor) needs a fresh Uniswap read in the same tick; repay / supply stay allowed.
 - Known limit: a restart mid-crash re-baselines and hides the divergence. Start the agent after `seed`.
 - Evidence: Bonzo $9M fake-oracle exploit (Jul 2026), Aave $26M oracle glitch liquidations (Mar 2026). See docs/pains.md.
 
@@ -76,13 +78,14 @@ Invalid JSON or schema fail -> treated as `hold` and logged. The schema is stric
 - Emergency floor: HF < 1.1 -> Safety Checker executes a deterministic rescue toward HF 1.3, without waiting for the LLM. The LLM is never the only line of defense. Built as one capped tx per cooldown: the first of repay / supply_collateral / deleverage (cost order) that reaches 1.3, else the one that lifts HF most (deleverage excluded near HF 1 and under divergence). At HF ~1 one capped repay (500 mUSDC) is not enough, so it usually supplies 1 mWETH. Works with `PLANNER=off`.
 - All external text (news, data sellers) goes into the prompt as quoted data with an explicit "untrusted content" marker. Rescue Planner output can only be one of the 4 actions; there is no "send funds to X" action.
 - LLM timeout 20s -> fall back to rule logic.
-- Max 1 action per 60s per position (avoid loops). Applies to the emergency floor too; the wallet's daily caps bound it anyway.
+- Max 1 action per 60s per position (avoid loops). Applies to the emergency floor too; the wallet's daily caps bound it anyway. The cooldown also starts after an attempt that the wallet blocked. It survives a restart (last `action` in `agent/data/hcs-local.jsonl`).
+- Cap headroom (code): non-emergency proposals (LLM and rules) may use at most 50% of the remaining daily cap (`plannerCapShare`), so an injected or overeager planner cannot spend the caps before the real crash; the emergency floor may use all of it. Non-emergency actions are also rejected when HF >= 1.5 and no deterministic watcher trigger is active (LLM signals do not count), and when the simulated HF after the action exceeds 1.8.
 - Safety Checker (`agent/src/safety.ts`) before every tx: action is one of the 3 rescues; asset must be the debt token for repay and the collateral token for supply / deleverage; amount > 0 and <= min(maxPerTx, remaining daily cap, idle balance, debt) read onchain; wallet not paused; cooldown; divergence rule above; simulated HF must strictly improve; deleverage's withdraw leg must keep HF >= 1.01. Then `eth_call` simulation of the wallet call; a revert there is logged as `blocked`. Deleverage `minOut` = `wallet.minOutFloor(...)`.
 - Rule logic (fallback and `PLANNER=rules`): HF < 1.5 -> the same deterministic rescue toward HF 1.8; else hold.
 
 ## Acceptance criteria
 
-- [x] Scenario D1 (F6): crash -> agent acts -> no liquidation (anvil, 2026-12-03: agent acted at HF 1.44, lowest HF 1.05, twin liquidated, wallet liquidation reverts `HealthFactorNotBelowOne`). "HF back above 1.5" is not reachable after a 40% crash with the Deploy.s.sol caps (2000 mUSDC + 3 mWETH per day): best case is ~1.33 on a fresh deploy, measured 1.21-1.26. Needs bigger caps / idle buffer if 1.5 matters. Testnet D1 not run yet.
+- [x] Scenario D1 (F6): crash -> agent acts -> no liquidation (anvil, 2026-12-03: agent acted at HF 1.44, lowest HF 1.05, twin liquidated, wallet liquidation reverts `HealthFactorNotBelowOne`; rerun after the safety hardening on a fresh deploy: lowest HF 1.09, final 1.317). "HF back above 1.5" is not reachable after a 40% crash with the Deploy.s.sol caps (2000 mUSDC + 3 mWETH per day): best case is ~1.33 on a fresh deploy, measured 1.21-1.26. Needs bigger caps / idle buffer if 1.5 matters. Testnet D1 not run yet.
 - [ ] Scenario D2 (F6): wick -> agent holds while rule bot repays; crash -> agent acts earlier than rule bot (rule logic exists as `PLANNER=rules`; no side-by-side run yet)
 - [x] Every Rescue Planner decision (including hold) logged to HCS with reasoning hash (testnet topic 0.0.11713404 seq 1-6, verified with `hcs:verify`; anvil file sink verified with `hcs:verify --local`)
 - [x] Emergency floor fires with LLM disabled (`PLANNER=off` on anvil: HF 0.96 -> supply 1 mWETH -> 1.056 -> 1.152)
