@@ -7,6 +7,7 @@ import {GuardrailWallet} from "../src/GuardrailWallet.sol";
 import {MockLendingPool} from "../src/mocks/MockLendingPool.sol";
 import {MockSwap} from "../src/mocks/MockSwap.sol";
 import {MaliciousSwapper} from "./utils/MaliciousSwapper.sol";
+import {StubOracle} from "./utils/StubOracle.sol";
 
 /// @dev F3 rescue actions through the wallet, F6 crash outcomes, and the D3 prompt injection path.
 contract RescueTest is Base {
@@ -109,19 +110,25 @@ contract RescueTest is Base {
         assertEq(usdc.balanceOf(attacker), 0);
     }
 
-    /// @dev HF-lowering attack: a bad fill (here 50%, allowed by a loose slippage setting) would lower HF.
+    /// @dev HF-lowering backstop: the slippage floor is capped at 20%, so with a correct guard oracle a fill
+    /// can no longer lower HF. Here the guard oracle is wrong (stale WETH $1000 vs pool $2100), the floor is
+    /// far too low, and a partial-fill swapper pays exactly that floor. The HF check still reverts.
     function test_DeleverageThatLowersHfReverts() public {
         MaliciousSwapper bad = new MaliciousSwapper(attacker);
         bad.setMode(MaliciousSwapper.Mode.PayMinOut);
         usdc.mint(address(bad), 10_000e6);
+        StubOracle stale = new StubOracle();
+        stale.set(address(weth), 1000e8);
+        stale.set(address(usdc), 1e8);
         vm.startPrank(owner);
         wallet.setSwapper(address(bad), true);
-        wallet.setSlippageGuard(address(oracle), 5_000);
+        wallet.setSlippageGuard(address(stale), 2_000);
         vm.stopPrank();
 
-        _crash(30); // HF 1.12; selling 0.2 WETH ($420) for $210 -> HF 20580 * 0.8 / 14790 = 1.113
+        _crash(30); // pool: HF 1.12. Sell 0.2 WETH ($420) for 160 -> HF 20580 * 0.8 / 14840 = 1.109
         uint256 minOut = wallet.minOutFloor(address(weth), address(usdc), 0.2e18);
-        uint256 after_ = uint256(20_580e8) * 8000 * 1e18 / (14_790e8 * 10_000);
+        assertEq(minOut, 160e6); // 0.2 * 1000 * 0.8
+        uint256 after_ = uint256(20_580e8) * 8000 * 1e18 / (14_840e8 * 10_000);
         vm.prank(agent);
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.HealthFactorNotImproved.selector, 1.12e18, after_));
         wallet.deleverage(address(pool), address(bad), address(weth), address(usdc), 0.2e18, minOut);

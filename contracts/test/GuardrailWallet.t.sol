@@ -156,7 +156,8 @@ contract GuardrailWalletTest is Base {
     function test_SlippageGuardValidation() public {
         vm.startPrank(owner);
         vm.expectRevert(GuardrailWallet.InvalidSlippage.selector);
-        wallet.setSlippageGuard(address(oracle), 10_001);
+        wallet.setSlippageGuard(address(oracle), 2_001);
+        wallet.setSlippageGuard(address(oracle), 2_000); // the max is accepted
         wallet.setSlippageGuard(address(0), 100);
         vm.stopPrank();
         vm.prank(agent);

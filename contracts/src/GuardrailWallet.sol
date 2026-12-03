@@ -24,6 +24,7 @@ contract GuardrailWallet is Ownable, Pausable {
     bytes32 public constant SUPPLY = "SUPPLY";
     bytes32 public constant DELEVERAGE = "DELEVERAGE";
     uint256 private constant BPS = 10_000;
+    uint256 public constant MAX_SLIPPAGE_BPS = 2_000; // owner can loosen the deleverage floor to 20% at most
     uint256 private constant VARIABLE_RATE = 2;
 
     struct Policy {
@@ -189,7 +190,7 @@ contract GuardrailWallet is Ownable, Pausable {
     }
 
     function setSlippageGuard(address oracle_, uint256 maxSlippageBps_) external onlyOwner {
-        if (maxSlippageBps_ > BPS) revert InvalidSlippage();
+        if (maxSlippageBps_ > MAX_SLIPPAGE_BPS) revert InvalidSlippage();
         oracle = IPriceOracle(oracle_);
         maxSlippageBps = maxSlippageBps_;
         emit SlippageGuardSet(oracle_, maxSlippageBps_);
