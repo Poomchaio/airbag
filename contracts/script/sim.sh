@@ -17,7 +17,15 @@
 # Note: -30% on an HF 1.6 position only reaches HF 1.12; -40% reaches 0.96 (liquidatable).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ -f ../.env ]]; then set -a; . ../.env; set +a; fi
+if [[ -f ../.env ]]; then
+  if grep -Eq '^[^#]*(_KEY=0x|PRIVATE_KEY=)' ../.env; then
+    echo "error: root .env contains a private key. It must hold non-secret config only." >&2
+    echo "Move owner/liquidator keys to Foundry keystores (cast wallet import <name> --interactive)" >&2
+    echo "and the agent / watchdog keys to agent/.env / watchdog/.env." >&2
+    exit 1
+  fi
+  set -a; . ../.env; set +a
+fi
 
 RPC_URL=${RPC_URL:-http://127.0.0.1:8545}
 OWNER_ACCOUNT=${OWNER_ACCOUNT:-airbag-owner}
@@ -27,7 +35,8 @@ STEP_SECONDS=${STEP_SECONDS:-30}
 WICK_SECONDS=${WICK_SECONDS:-30}
 CAST_FLAGS=${CAST_FLAGS:-}
 FORGE_FLAGS=${FORGE_FLAGS:-}
-PW_FLAGS=${KEYSTORE_PASSWORD_FILE:+--password-file $KEYSTORE_PASSWORD_FILE}
+PW_FLAGS=()
+if [[ -n ${KEYSTORE_PASSWORD_FILE:-} ]]; then PW_FLAGS=(--password-file "$KEYSTORE_PASSWORD_FILE"); fi
 BASE=300000000000 # $3000, 8 decimals
 
 DEP="deployments/$(cast chain-id --rpc-url "$RPC_URL").json"
@@ -36,8 +45,8 @@ addr() { jq -r ".$1" "$DEP"; }
 ORACLE=$(addr oracle) POOL=$(addr pool) WETH=$(addr mWETH) USDC=$(addr mUSDC)
 WALLET=$(addr wallet) UNGUARDED=$(addr unguarded) OWNER=$(addr owner)
 
-# shellcheck disable=SC2086 # PW_FLAGS / CAST_FLAGS / FORGE_FLAGS are intentionally word-split
-send_as() { local acct=$1; shift; cast send --rpc-url "$RPC_URL" --account "$acct" $PW_FLAGS $CAST_FLAGS "$@" >/dev/null; }
+# shellcheck disable=SC2086 # CAST_FLAGS / FORGE_FLAGS are intentionally word-split
+send_as() { local acct=$1; shift; cast send --rpc-url "$RPC_URL" --account "$acct" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $CAST_FLAGS "$@" >/dev/null; }
 call() { cast call --rpc-url "$RPC_URL" "$@" | awk '{print $1}'; }
 set_price() { send_as "$OWNER_ACCOUNT" "$ORACLE" "setPrice(address,uint256)" "$WETH" "$1"; echo "mWETH = \$$(($1 / 100000000))"; }
 
@@ -67,7 +76,7 @@ case "${1:-status}" in
     status ;;
   seed)
     forge script script/Seed.s.sol --rpc-url "$RPC_URL" --broadcast \
-      --account "$OWNER_ACCOUNT" --sender "$OWNER" $PW_FLAGS $FORGE_FLAGS | grep -E "HF|Error|rror" || true
+      --account "$OWNER_ACCOUNT" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS | grep -E "HF|Error|rror" || true
     status ;;
   liquidate)
     user=${2:-$UNGUARDED}
