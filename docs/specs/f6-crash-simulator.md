@@ -19,7 +19,7 @@ Mock tokens are plain ERC20 (no HTS association needed).
 - `price:crash` - drop price 40% over 2 min (default; `pnpm price:crash 30` for 30%). A 30% drop only takes HF 1.6 to 1.12; 40% takes it to 0.96, so the unguarded twin becomes liquidatable
 - `price:wick` - drop 15% then recover within 1 min
 - `price:reset`
-- `seed` - reset prices, bring the guarded wallet and the unguarded twin back to HF 1.6, refill the wallet idle buffer, unpause. Does not reset the agent daily caps (UTC day)
+- `seed` - reset prices, deposit any idle mWETH above the 2 mWETH buffer, bring the guarded wallet and the unguarded twin back to HF 1.6, refill the wallet idle buffer, unpause, and reset the agent daily caps (owner-only `resetSpent`) so D1 can be re-taken the same UTC day
 
 ## Scenarios (the demo video)
 

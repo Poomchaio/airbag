@@ -44,6 +44,7 @@ function setPolicy(address token, uint256 maxPerTx, uint256 dailyCap) external o
 function setPool(address pool, bool allowed) external onlyOwner;
 function setSwapper(address swapper, bool allowed) external onlyOwner;
 function setToken(address token, bool allowed) external onlyOwner;
+function resetSpent(address token) external onlyOwner; // clear the agent's daily counter (demo re-runs)
 function setSlippageGuard(address oracle, uint256 maxSlippageBps) external onlyOwner;
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
 function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps

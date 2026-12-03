@@ -65,6 +65,7 @@ contract GuardrailWallet is Ownable, Pausable {
     event SwapperSet(address indexed swapper, bool allowed);
     event TokenSet(address indexed token, bool allowed);
     event SlippageGuardSet(address indexed oracle, uint256 maxSlippageBps);
+    event SpentReset(address indexed token);
     event Withdrawn(address indexed token, uint256 amount, address indexed to);
     // Paused(address account) / Unpaused(address account) come from OpenZeppelin Pausable.
 
@@ -166,6 +167,13 @@ contract GuardrailWallet is Ownable, Pausable {
     function setToken(address token, bool allowed) external onlyOwner {
         allowedTokens[token] = allowed;
         emit TokenSet(token, allowed);
+    }
+
+    /// @notice Clear the agent's spend counter for `token` (demo re-runs on the same UTC day).
+    function resetSpent(address token) external onlyOwner {
+        delete _spent[token];
+        delete _spentDay[token];
+        emit SpentReset(token);
     }
 
     function setSlippageGuard(address oracle_, uint256 maxSlippageBps_) external onlyOwner {

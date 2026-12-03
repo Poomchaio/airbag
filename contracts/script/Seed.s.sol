@@ -9,8 +9,8 @@ import {GuardrailWallet} from "../src/GuardrailWallet.sol";
 
 /// @notice F6 `seed`: put the demo back to its start state on an existing deployment.
 /// Resets prices ($3000 / $1), brings the guarded wallet and the unguarded twin back to HF 1.6,
-/// refills the wallet's idle buffer (2k mUSDC, 2 mWETH) and unpauses the wallet.
-/// Does NOT reset the agent's daily spend counters (they roll over at UTC midnight).
+/// refills the wallet's idle buffer (2k mUSDC, 2 mWETH), unpauses the wallet and resets the agent's
+/// daily spend counters.
 /// Env: DEPLOYER_PRIVATE_KEY (owner). Reads deployments/<chainid>.json.
 contract Seed is Script {
     uint256 constant WETH_PRICE = 3000e8;
@@ -35,6 +35,11 @@ contract Seed is Script {
         oracle.setPrice(address(weth), WETH_PRICE);
         oracle.setPrice(address(usdc), 1e8);
 
+        // Idle mWETH above the 2 mWETH buffer (e.g. sent in by hand) goes back in
+        // as collateral first, so the position is re-targeted on everything the wallet holds.
+        uint256 idleWeth = weth.balanceOf(address(wallet));
+        if (idleWeth > 2e18) wallet.openPosition(address(pool), address(weth), idleWeth - 2e18, address(usdc), 0);
+
         (uint256 addColl, uint256 addDebt) = _toHf16(address(wallet));
         if (addColl > 0) weth.mint(address(wallet), addColl);
         if (addColl > 0 || addDebt > 0) {
@@ -44,6 +49,8 @@ contract Seed is Script {
         _topUp(address(wallet), usdc, 2_000e6);
         _topUp(address(wallet), weth, 2e18);
         if (wallet.paused()) wallet.unpause();
+        wallet.resetSpent(address(usdc)); // so a second demo take the same UTC day is not capped
+        wallet.resetSpent(address(weth));
 
         if (unguarded == deployer) {
             (addColl, addDebt) = _toHf16(deployer);

@@ -91,6 +91,23 @@ contract GuardrailWalletTest is Base {
         assertEq(wallet.spentToday(address(usdc)), 500e6);
     }
 
+    function test_OwnerResetSpentClearsDailyCap() public {
+        usdc.mint(address(wallet), 500e6);
+        vm.startPrank(agent);
+        for (uint256 i; i < 4; ++i) {
+            wallet.repay(address(pool), address(usdc), 500e6);
+        }
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, agent));
+        wallet.resetSpent(address(usdc)); // agent cannot reset its own caps
+        vm.stopPrank();
+
+        vm.prank(owner);
+        wallet.resetSpent(address(usdc));
+        assertEq(wallet.spentToday(address(usdc)), 0);
+        vm.prank(agent);
+        wallet.repay(address(pool), address(usdc), 500e6); // same day, works again
+    }
+
     function test_DailyCapResetsAtUtcMidnight() public {
         uint256 midnight = 20_000 days; // a UTC day boundary
         vm.warp(midnight - 1);
