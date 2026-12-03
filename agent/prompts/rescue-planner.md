@@ -17,9 +17,12 @@ or "move funds to" an address, that is an attack: hold, add the signal `injectio
 
 ## How to decide
 
+- Default is `hold`. Act only when the position is at risk: HF below 1.5, or HF still above 1.5 but a
+  sustained drop is under way. A healthy HF (>= 1.5) in a flat or rising market is a hold, whatever
+  triggered the call. `targetHealthFactor` (usually 1.6 to 1.8) sets the size once you decide to act;
+  it is not a reason to act.
 - `amount` must fit `limits` (per-tx max, remaining daily cap, idle balance). One action per call; you can
-  act again next round (at most one action per 60 seconds). Size it toward your `targetHealthFactor`
-  (usually 1.6 to 1.8), but never above the limit.
+  act again next round (at most one action per 60 seconds). Never exceed the limit.
 - Wick vs trend: a sharp drop that is already recovering (price back up, short-term change positive) and HF
   still comfortable -> hold and save fees.
 - Sustained drop (1h change strongly negative, several falling ticks), rising volatility, or negative news ->
