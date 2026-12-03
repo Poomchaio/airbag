@@ -1,0 +1,76 @@
+# F1 - Guardrail Wallet
+
+**Solves:** P5 (injection / bugs move funds)
+
+## Goal
+
+A small smart contract on Hedera EVM testnet that holds the funds and the lending position, so the agent never holds funds in its own key. The agent can only call a few typed DeFi actions within caps. Anything else reverts onchain.
+
+Kept deliberately minimal. Spend-limit wallets already exist (Coinbase Agentic Wallet, MetaMask Guard Mode, Kusari, Bloxchain). This is the safety floor under the agent, not the product.
+
+## Roles
+
+| Role | Key | Can |
+|---|---|---|
+| Owner | Human wallet (MetaMask on Hedera EVM) | Set policy, withdraw, pause, unpause |
+| Agent | Agent EOA key (hot) | Call typed actions only. Cannot withdraw or transfer to arbitrary addresses |
+| Watchdog | Separate key held by alert watcher (F4) | `pause()` only |
+
+The wallet itself is the borrower on the lending pool, so collateral and debt live in the contract.
+
+## Policy
+
+| Field | Meaning |
+|---|---|
+| `maxPerTx[token]` | Max amount in one action |
+| `dailyCap[token]` | Max total per UTC day |
+| `allowedTargets[address]` | MockLendingPool, MockSwap. Nothing else |
+| `allowedTokens[token]` | Tokens the agent may touch |
+
+## Interface (draft)
+
+```solidity
+// Agent actions
+function repay(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused;
+function supplyCollateral(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused;
+function withdrawCollateral(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused; // only into this wallet, for deleverage
+function swap(address swapper, address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut) external onlyAgent whenNotPaused;
+
+// Owner
+function setPolicy(address token, uint256 maxPerTx, uint256 dailyCap) external onlyOwner;
+function setTarget(address target, bool allowed) external onlyOwner;
+function setToken(address token, bool allowed) external onlyOwner;
+function withdraw(address token, uint256 amount, address to) external onlyOwner;
+function pause() external;            // owner or watchdog
+function unpause() external onlyOwner;
+
+// Events
+event ActionExecuted(bytes32 kind, address target, address token, uint256 amount);
+event Paused(address by);
+```
+
+Blocked actions revert. The agent logs the revert reason to HCS (F4), which triggers the watchdog.
+
+## Hedera notes
+
+- HTS tokens: contract must associate each token via HTS precompile `0x167` before receiving it.
+- Deploy via Hashio testnet JSON-RPC relay with Foundry.
+- Gas paid in testnet HBAR from faucet.
+
+## Acceptance criteria
+
+- [ ] Agent action within limits executes and emits `ActionExecuted`
+- [ ] Amount > `maxPerTx` reverts
+- [ ] Cumulative amount > `dailyCap` in same day reverts
+- [ ] Non-allowlisted target or token reverts
+- [ ] Agent cannot call `withdraw` or move funds to any other address
+- [ ] When paused, all agent actions revert; watchdog can pause, cannot unpause
+- [ ] Foundry tests cover every line above
+- [ ] Deployed on Hedera testnet, visible on HashScan
+
+## Out of scope
+
+- Human approval queue for large moves.
+- Generic `execute(target, calldata)`. Typed actions only, by design.
+- USD-denominated caps. Per-token units are enough.
+- Upgradability.
