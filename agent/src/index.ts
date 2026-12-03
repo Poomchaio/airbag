@@ -19,10 +19,11 @@ const round = (x: number, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) :
 /** Error text safe for the public HCS log: decoded revert name + viem's short message, URLs (may embed RPC keys) redacted. */
 const safeErr = (e: unknown) => {
   console.error(e); // full error to stdout only
-  const err = e as { shortMessage?: string; name?: string };
+  const err = e as { shortMessage?: string; message?: string };
   const rev = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
   const revName = rev instanceof ContractFunctionRevertedError ? rev.data?.errorName : undefined;
-  const text = `${revName ? `${revName}: ` : ""}${err?.shortMessage ?? err?.name ?? "error"}`;
+  // viem errors: the one-line shortMessage (their full message carries request details and URLs).
+  const text = `${revName ? `${revName}: ` : ""}${(err?.shortMessage ?? err?.message ?? "error").split("\n")[0]}`;
   return text.replace(/https?:\/\/\S+/g, "<rpc>").slice(0, 300);
 };
 
