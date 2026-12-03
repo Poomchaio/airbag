@@ -221,17 +221,18 @@ async function tick() {
   if (PLAN_ONCE) triggers.push("manual");
   console.log(`tick hf=${round(s.hf, 3)} price=${round(s.priceColl, 2)} uni=${uni ? round(uni, 2) : "n/a"} gap=${cross ? round(cross.gapPct, 2) + "%" : "n/a"} triggers=[${triggers.join(",")}]`);
 
-  // Owner's risk profile: one alert when it is missing (old wallet: defaults) or the owner changes it.
-  const profile = s.profileOnchain ? `${s.triggerHf}/${s.targetHf}` : "default";
+  // Owner's risk profile: one alert when it can't be used (no getters / invalid values) or the owner changes it.
+  const profile = s.profileIssue ? `issue: ${s.profileIssue}` : `${s.triggerHf}/${s.targetHf}`;
   if (profile !== profileSeen) {
-    if (!s.profileOnchain) log("alert", { detail: `risk_profile_unavailable: wallet has no triggerHf/targetHf, using defaults ${s.triggerHf}/${s.targetHf}` });
+    if (s.profileIssue) log("alert", { detail: `risk_profile_unavailable: ${s.profileIssue}; using ${s.triggerHf}/${s.targetHf}` });
     else if (profileSeen) log("alert", { detail: `risk_profile_changed: ${profileSeen} -> ${profile} (trigger/target HF)` });
+    if (profileSeen) unreachableAlerted = false; // new target: re-evaluate reachability
     profileSeen = profile;
   }
   // The owner's target may be out of reach of today's caps and idle funds: say so once per crash episode.
   const best = targetUnreachable(s);
   if (best !== null && !unreachableAlerted) {
-    log("alert", { hf: round(s.hf), detail: `target_unreachable: target ${s.targetHf.toFixed(2)}, best ${best.toFixed(2)} with remaining caps / idle funds` });
+    log("alert", { hf: round(s.hf), detail: `target_unreachable: target ${s.targetHf.toFixed(2)}, best ${best.toFixed(2)} with full remaining caps / idle funds` });
     unreachableAlerted = true;
   }
   if (s.hf >= s.triggerHf) unreachableAlerted = false;

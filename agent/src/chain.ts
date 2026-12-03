@@ -1,6 +1,6 @@
 // EVM side: read the position and wallet limits, and send the three typed wallet actions (F1/F3).
 // There is no generic call / transfer here on purpose.
-import { createPublicClient, createWalletClient, defineChain, formatUnits, http, parseAbi, parseUnits, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, defineChain, formatUnits, http, parseAbi, parseUnits, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { config, loadDeployment, type Deployment } from "./config.ts";
 import type { State } from "./safety.ts";
@@ -50,10 +50,22 @@ const erc20Abi = parseAbi(["function balanceOf(address) view returns (uint256)",
 
 export type Chain = Awaited<ReturnType<typeof connect>>;
 
-/** Owner risk profile from the two wallet reads; a missing read (old wallet, revert) -> config defaults. */
-export function riskProfile(trigger: bigint | undefined, target: bigint | undefined) {
-  if (trigger === undefined || target === undefined) return { triggerHf: config.defaultTriggerHf, targetHf: config.defaultTargetHf, profileOnchain: false };
-  return { triggerHf: Number(formatUnits(trigger, 18)), targetHf: Number(formatUnits(target, 18)), profileOnchain: true };
+export type Profile = { triggerHf: number; targetHf: number; profileOnchain: boolean; profileIssue?: string };
+export const DEFAULT_PROFILE: Profile = { triggerHf: config.defaultTriggerHf, targetHf: config.defaultTargetHf, profileOnchain: false };
+
+/**
+ * Owner risk profile from the two wallet reads. Undefined reads = the wallet has no getters (old deployment) ->
+ * defaults. Values outside the wallet's own rule (1.2 <= trigger < target <= 3) -> keep `last` (last good or
+ * default), flagged with profileIssue so the watcher alerts.
+ */
+export function riskProfile(trigger: bigint | undefined, target: bigint | undefined, last: Profile = DEFAULT_PROFILE): Profile {
+  if (trigger === undefined || target === undefined) return { ...DEFAULT_PROFILE, profileIssue: "wallet has no triggerHf/targetHf getters" };
+  const t = Number(formatUnits(trigger, 18));
+  const g = Number(formatUnits(target, 18));
+  if (!(Number.isFinite(t) && Number.isFinite(g) && t >= 1.2 && t < g && g <= 3)) {
+    return { triggerHf: last.triggerHf, targetHf: last.targetHf, profileOnchain: false, profileIssue: `invalid onchain profile ${t}/${g}` };
+  }
+  return { triggerHf: t, targetHf: g, profileOnchain: true };
 }
 
 export async function connect() {
@@ -79,10 +91,20 @@ export async function connect() {
   }
   const walletClient = createWalletClient({ account, chain, transport: http(config.rpcUrl) });
   const w = { address: dep.wallet, abi: walletAbi } as const;
+  // Detect the risk profile getters once: a revert means an old wallet (defaults for the whole run). Any other
+  // error (RPC down) fails startup instead of silently pretending there is no profile.
+  const hasProfile = await pub.readContract({ ...w, functionName: "triggerHf" }).then(
+    () => true,
+    (e: unknown) => {
+      if (e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)) return false;
+      throw e;
+    },
+  );
+  let lastProfile = DEFAULT_PROFILE;
 
   async function readState(): Promise<State> {
-    // A wallet deployed before the risk profile has no getters: those two reads fall back to the config default.
-    const profile = (fn: "triggerHf" | "targetHf") => pub.readContract({ ...w, functionName: fn }).catch(() => undefined);
+    // Read like every other value: a transient error fails the tick, it never becomes "no profile".
+    const profile = (fn: "triggerHf" | "targetHf") => (hasProfile ? pub.readContract({ ...w, functionName: fn }) : undefined);
     const [acct, priceColl, priceDebt, idleColl, idleDebt, polColl, polDebt, spentColl, spentDebt, slippageBps, paused, trig, targ] = await Promise.all([
       pub.readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet] }),
       pub.readContract({ address: dep.oracle, abi: oracleAbi, functionName: "getPrice", args: [dep.mWETH] }),
@@ -101,6 +123,8 @@ export async function connect() {
     const [collUsd8, debtUsd8, , lt] = acct;
     const hfRaw = acct[5];
     const n = (v: bigint, d: number) => Number(formatUnits(v, d));
+    const prof = riskProfile(trig, targ, lastProfile);
+    if (prof.profileOnchain) lastProfile = prof;
     const cap = (pol: readonly [bigint, bigint], spent: bigint, d: number) => ({
       maxPerTx: n(pol[0], d),
       remaining: n(pol[1] > spent ? pol[1] - spent : 0n, d),
@@ -120,7 +144,7 @@ export async function connect() {
       paused,
       collAsset: dep.mWETH,
       debtAsset: dep.mUSDC,
-      ...riskProfile(trig, targ),
+      ...prof,
     };
   }
 

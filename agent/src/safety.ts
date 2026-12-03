@@ -25,6 +25,7 @@ export type State = {
   triggerHf: number; // owner's risk profile (onchain, or the config default when the wallet has none)
   targetHf: number;
   profileOnchain: boolean;
+  profileIssue?: string; // why the onchain profile is not used (no getters, invalid values)
 };
 
 export type RescueAction = "repay" | "supply_collateral" | "swap_to_stable";
@@ -90,7 +91,8 @@ export function rescue(s: State, target: number, allowSwap: boolean, capShare = 
 
 /**
  * Best HF the remaining daily resources can reach: repay + supply everything the caps and idle balances allow
- * (over several txs). Deleverage is left out: refused under divergence and unusable near HF 1.
+ * (over several txs, full caps incl. the share the planner leaves to the emergency floor). Deleverage is left
+ * out: refused under divergence and unusable near HF 1.
  * Returns that HF when the position is below the owner's trigger and it still misses targetHf, else null.
  */
 export function targetUnreachable(s: State): number | null {
