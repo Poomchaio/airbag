@@ -10,7 +10,7 @@
 | `MockLendingPool` | Minimal Aave v2 interface: `deposit`, `borrow`, `repay`, `getUserAccountData`, `liquidate`. Liquidation threshold 80%, penalty 10% |
 | `MockSwap` | `swap(tokenIn, tokenOut, amountIn, minOut)` at MockOracle price minus 0.3% fee. Used for deleverage (F3 option 3) |
 | `MockToken` x2 | Collateral token mWETH (18 dec, $3000) and debt token mUSDC (6 dec, $1) |
-| `liquidate` script (`contracts/script/sim.sh liquidate`) | Liquidates any position with HF < 1, to show what happens without the guardian |
+| `liquidate` script (`contracts/script/sim.sh liquidate`) | A separate liquidator account liquidates any position with HF < 1 (default: the unguarded twin), to show what happens without the guardian |
 
 Mock tokens are plain ERC20 (no HTS association needed).
 

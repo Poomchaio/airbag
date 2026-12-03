@@ -9,10 +9,13 @@ import {MockSwap} from "../src/mocks/MockSwap.sol";
 import {GuardrailWallet} from "../src/GuardrailWallet.sol";
 
 /// @notice Deploys the full demo stack and writes addresses to deployments/<chainid>.json.
-/// Env: DEPLOYER_PRIVATE_KEY (becomes owner), AGENT_ADDRESS, WATCHDOG_ADDRESS.
+/// The broadcaster (owner) comes from a Foundry keystore, never from env:
+///   cast wallet import airbag-owner --interactive
+/// Env (non-secret): AGENT_ADDRESS, WATCHDOG_ADDRESS, LIQUIDATOR_ADDRESS.
 ///
-/// Local:   forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast
-/// Hedera:  forge script script/Deploy.s.sol --rpc-url $HEDERA_RPC_URL --broadcast --slow
+/// Local:   forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
+///            --account airbag-owner --sender <owner address>
+/// Hedera:  same with --rpc-url $HEDERA_RPC_URL --slow
 /// Hedera relay notes (UNVERIFIED, from experience with Hashio):
 ///  - Use --slow so txs go one by one; the relay can reject a burst of pending nonces.
 ///  - If gas estimation fails or txs underprice, add --legacy and/or --with-gas-price (Hedera has a
@@ -24,12 +27,12 @@ contract Deploy is Script {
     uint256 constant USDC_PRICE = 1e8;
 
     function run() external {
-        uint256 pk = vm.envUint("DEPLOYER_PRIVATE_KEY");
         address agent = vm.envAddress("AGENT_ADDRESS");
         address watchdog = vm.envAddress("WATCHDOG_ADDRESS");
-        address deployer = vm.addr(pk);
+        address liquidator = vm.envAddress("LIQUIDATOR_ADDRESS");
 
-        vm.startBroadcast(pk);
+        vm.startBroadcast();
+        (, address deployer,) = vm.readCallers();
 
         MockToken weth = new MockToken("Mock WETH", "mWETH", 18);
         MockToken usdc = new MockToken("Mock USDC", "mUSDC", 6);
@@ -42,6 +45,7 @@ contract Deploy is Script {
         pool.addReserve(address(weth));
         pool.addReserve(address(usdc));
         usdc.mint(address(pool), 1_000_000e6); // borrow liquidity
+        usdc.mint(liquidator, 100_000e6); // separate liquidator for the D1 side-by-side (sim.sh liquidate)
 
         MockSwap swapper = new MockSwap(oracle);
         usdc.mint(address(swapper), 1_000_000e6);
@@ -78,6 +82,7 @@ contract Deploy is Script {
         vm.serializeAddress(k, "agent", agent);
         vm.serializeAddress(k, "watchdog", watchdog);
         vm.serializeAddress(k, "unguarded", deployer);
+        vm.serializeAddress(k, "liquidator", liquidator);
         vm.serializeAddress(k, "mWETH", address(weth));
         vm.serializeAddress(k, "mUSDC", address(usdc));
         vm.serializeAddress(k, "oracle", address(oracle));

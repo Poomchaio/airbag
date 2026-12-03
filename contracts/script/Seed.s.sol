@@ -11,7 +11,7 @@ import {GuardrailWallet} from "../src/GuardrailWallet.sol";
 /// Resets prices ($3000 / $1), brings the guarded wallet and the unguarded twin back to HF 1.6,
 /// refills the wallet's idle buffer (2k mUSDC, 2 mWETH), unpauses the wallet and resets the agent's
 /// daily spend counters.
-/// Env: DEPLOYER_PRIVATE_KEY (owner). Reads deployments/<chainid>.json.
+/// Broadcast as the owner via keystore: --account airbag-owner --sender <owner>. Reads deployments/<chainid>.json.
 contract Seed is Script {
     uint256 constant WETH_PRICE = 3000e8;
 
@@ -20,8 +20,6 @@ contract Seed is Script {
     MockLendingPool pool;
 
     function run() external {
-        uint256 pk = vm.envUint("DEPLOYER_PRIVATE_KEY");
-        address deployer = vm.addr(pk);
         string memory json =
             vm.readFile(string.concat(vm.projectRoot(), "/deployments/", vm.toString(block.chainid), ".json"));
         weth = MockToken(vm.parseJsonAddress(json, ".mWETH"));
@@ -30,8 +28,11 @@ contract Seed is Script {
         MockOracle oracle = MockOracle(vm.parseJsonAddress(json, ".oracle"));
         GuardrailWallet wallet = GuardrailWallet(vm.parseJsonAddress(json, ".wallet"));
         address unguarded = vm.parseJsonAddress(json, ".unguarded");
+        address liquidator = vm.parseJsonAddress(json, ".liquidator");
 
-        vm.startBroadcast(pk);
+        vm.startBroadcast();
+        (, address deployer,) = vm.readCallers();
+        require(deployer == wallet.owner(), "Seed: broadcast as the wallet owner (--account / --sender)");
         oracle.setPrice(address(weth), WETH_PRICE);
         oracle.setPrice(address(usdc), 1e8);
 
@@ -51,6 +52,8 @@ contract Seed is Script {
         if (wallet.paused()) wallet.unpause();
         wallet.resetSpent(address(usdc)); // so a second demo take the same UTC day is not capped
         wallet.resetSpent(address(weth));
+
+        _topUp(liquidator, usdc, 100_000e6);
 
         if (unguarded == deployer) {
             (addColl, addDebt) = _toHf16(deployer);
