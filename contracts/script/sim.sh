@@ -24,7 +24,9 @@ if [[ -f ../.env ]]; then
     echo "and the agent / watchdog keys to agent/.env / watchdog/.env." >&2
     exit 1
   fi
+  pre_env=$(export -p) # variables already set in the environment win over .env
   set -a; . ../.env; set +a
+  eval "$pre_env"
 fi
 
 RPC_URL=${RPC_URL:-http://127.0.0.1:8545}
