@@ -136,7 +136,7 @@ Updated 2026-12-03 end of Day 2 (agent). Start a new session by reading this sec
 | F1 Guardrail Wallet | Done; risk profile added, testnet redeploy pending | 68 Foundry tests pass; owner-set `triggerHf` / `targetHf` (default 1.5 / 1.7) added 2026-12-03, not on testnet yet. Current testnet wallet `0xaEF2bE46d071Ba806c3Ed084C4E4C098BCFDc9C6` (contract 0.0.11713153) predates it |
 | F3 Position Rescue Actions | Contracts done, agent drives them | repay / supply via the agent verified on anvil; no testnet rescue tx yet |
 | F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate verified on anvil; D1 with the agent verified on anvil; testnet only `sim:status` so far |
-| F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; review fix loop 1 done (fail-closed deleverage, cap headroom, never-dropped HCS messages); 74 agent tests pass |
+| F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; follows the owner's onchain risk profile (trigger / target HF, `target_unreachable` alert); D1 passes with Balanced and Conservative; 81 agent tests pass |
 | F4 Decision Log & Auto-Pause | Logger done; Watchdog is Day 3 | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash |
 | F5 Owner Control Panel | Day 3 | not started |
 | F7 ENS Agent Profile | Day 3, after F5 | not started |
@@ -147,10 +147,11 @@ Testnet deployment: addresses in `contracts/deployments/296.json`. Accounts (pub
 
 Day 3 next:
 - Watchdog (F4) as a separate process with its own key: read the topic from the mirror node, apply the alert rules, `pause()` with the watchdog key. Message types and `detail` meanings are in the F4 spec table.
-- D1 on testnet: needs the owner keystore password for `seed` / `price:crash` (interactive), then run the agent with `RPC_URL=$HEDERA_RPC_URL`. Hashio gas behaviour for the agent's txs is unverified.
+- [ ] **TODO (owner at terminal): D1 on testnet = first real rescue tx.** Needs the owner keystore password for `seed` / `price:crash` (interactive), then run the agent with `RPC_URL=$HEDERA_RPC_URL`. Hashio gas behaviour for the agent's txs is unverified.
 - D3: put an injection line in a `NEWS_FILE`; check the planner holds with `injection_attempt` and the Watchdog pauses.
 - Uniswap integration lines for the README: `agent/src/uniswap.ts` (`uniswapPrice`, `divergence`) and the `UNISWAP INTEGRATION` block in `agent/src/index.ts` `tick()`.
 - Decide on demo caps: 40% crash ends at HF ~1.2-1.3 with current caps, not 1.5 (F2 spec). `seed` position growth fixed (restores 10 mWETH / 15k mUSDC every take, verified on anvil).
+- Agent reads the risk profile; the testnet wallet predates it, so the agent uses Balanced 1.5 / 1.7 there with one `risk_profile_unavailable` alert (seen on testnet topic seq 10) until the testnet redeploy.
 - Risk profile: redeploy contracts to testnet (owner keystore), then the agent reads `triggerHf()` / `targetHf()` from the wallet every tick instead of fixed config (F1 spec, presets there).
 - D2 rule bot baseline: rule logic exists (`PLANNER=rules`), side-by-side run not done.
 

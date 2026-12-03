@@ -31,9 +31,16 @@ Coordination messages also go to HCS (F4), so the multi-agent flow is visible on
 - Gemini free tier may use prompts for training. Fine: no secrets in prompts.
 - xAI Grok is not used: no reliable free API tier.
 
+## Owner risk profile (onchain, F1)
+
+- The owner sets `triggerHf` / `targetHf` on the Guardrail Wallet (`setRiskProfile`, presets in the F1 spec; default Balanced 1.5 / 1.7). The agent reads both every tick with the rest of the position.
+- `triggerHf` replaces the fixed HF < 1.5 trigger. `targetHf` is what the planner and rule logic size toward, and the Safety Checker rejects non-emergency actions whose simulated HF exceeds `targetHf + 0.1` (`targetMarginHf`). The emergency floor stays fixed in code (HF < 1.1 -> toward 1.3) and ignores the profile.
+- A wallet without the getters (the current testnet wallet predates them) or a failed read falls back to Balanced 1.5 / 1.7 with one `alert` `risk_profile_unavailable`. An owner change between ticks logs one `alert` `risk_profile_changed`.
+- Target out of reach: if repay + supply with every remaining cap and idle balance (over several txs; deleverage left out) cannot reach `targetHf` while HF is below `triggerHf`, one `alert` `target_unreachable: target X, best Y` fires per crash episode (resets once HF is back above `triggerHf`). The agent still takes the best action within the limits. The planner sees the profile and `bestReachableHf` in its context.
+
 ## Triggers (Market Watcher -> Rescue Planner)
 
-- HF < 1.5
+- HF < the owner's `triggerHf` (risk profile, below)
 - HF dropped > 10% in the last 15 min
 - Price moved > 2 standard deviations of recent volatility
 - New high-impact news item for the collateral asset (via F8). Not built yet; `NEWS_FILE` (one line per item) feeds untrusted news into the prompt for D3.
@@ -57,7 +64,7 @@ Coordination messages also go to HCS (F4), so the multi-agent flow is visible on
   "action": "hold | repay | supply_collateral | swap_to_stable",
   "asset": "0x...",
   "amount": "123.45",
-  "targetHealthFactor": 1.8,
+  "targetHealthFactor": 1.7,
   "confidence": 0.0,
   "reasoning": "short text, max 500 chars",
   "signals": ["price_trend", "volatility", "news"]
@@ -82,11 +89,14 @@ Invalid JSON or schema fail -> treated as `hold` and logged. The schema is stric
 - Cap headroom (code): non-emergency proposals (LLM and rules) may use at most 50% of the remaining daily cap (`plannerCapShare`), so an injected or overeager planner cannot spend the caps before the real crash; the emergency floor may use all of it. The share applies to what is left, so each planner action's limit halves (500, 250, 125 ...); the prompt says so, and non-emergency actions that lift HF by less than 0.005 (`minHfGain`) are rejected, which ends that tail. Non-emergency actions are also rejected when the simulated HF after the action exceeds 1.8. There is no separate "watcher trigger" gate: the planner only ever runs on deterministic watcher triggers (`plannerDue`).
 - `ACTION_COOLDOWN_SECONDS` cannot go below 10s; numeric env values must be > 0, else the default is used.
 - Safety Checker (`agent/src/safety.ts`) before every tx: action is one of the 3 rescues; asset must be the debt token for repay and the collateral token for supply / deleverage; amount > 0 and <= min(maxPerTx, remaining daily cap, idle balance, debt) read onchain; wallet not paused; cooldown; divergence rule above; simulated HF must strictly improve; deleverage's withdraw leg must keep HF >= 1.01. Then `eth_call` simulation of the wallet call; a revert there is logged as `blocked`. Deleverage `minOut` = `wallet.minOutFloor(...)`.
-- Rule logic (fallback and `PLANNER=rules`): HF < 1.5 -> the same deterministic rescue toward HF 1.8; else hold.
+- Rule logic (fallback and `PLANNER=rules`): HF < owner `triggerHf` -> the same deterministic rescue toward owner `targetHf`; else hold.
 
 ## Acceptance criteria
 
-- [x] Scenario D1 (F6): crash -> agent acts -> no liquidation (anvil, 2026-12-03: agent acted at HF 1.44, lowest HF 1.05, twin liquidated, wallet liquidation reverts `HealthFactorNotBelowOne`; rerun after the safety hardening on a fresh deploy: lowest HF 1.09, final 1.317). "HF back above 1.5" is not reachable after a 40% crash with the Deploy.s.sol caps (2000 mUSDC + 3 mWETH per day): best case is ~1.33 on a fresh deploy, measured 1.21-1.26. Needs bigger caps / idle buffer if 1.5 matters. Testnet D1 not run yet.
+- [x] Scenario D1 (F6): crash -> agent reaches the owner's `targetHf`, or the best the caps allow plus a `target_unreachable` alert, and no liquidation. Verified on anvil 2026-12-03 (fresh deploy, fixed-position seed, 40% crash, LLM planner):
+  - Balanced 1.5 / 1.7: first action at HF 1.44, lowest HF 1.15, final 1.317; `target_unreachable: target 1.70, best 1.55` fired once; twin liquidated, wallet liquidation reverts `HealthFactorNotBelowOne`; 7 LLM calls.
+  - Conservative 1.8 / 2.0 (owner `setRiskProfile`): first action at HF 1.6 before the crash (supply -> 1.76), `target_unreachable: target 2.00, best 1.99` fired once, one LLM proposal rejected for omitting `oracle_divergence`, emergency floor at HF 1.056, final 1.317; twin liquidated, wallet not; 7 LLM calls.
+  - With the Deploy.s.sol caps (2000 mUSDC + 3 mWETH per day) a 40% crash tops out near HF 1.33 whatever the profile. Testnet D1 not run yet.
 - [ ] Scenario D2 (F6): wick -> agent holds while rule bot repays; crash -> agent acts earlier than rule bot (rule logic exists as `PLANNER=rules`; no side-by-side run yet)
 - [x] Every Rescue Planner decision (including hold) logged to HCS with reasoning hash (testnet topic 0.0.11713404 seq 1-6, verified with `hcs:verify`; anvil file sink verified with `hcs:verify --local`)
 - [x] Emergency floor fires with LLM disabled (`PLANNER=off` on anvil: HF 0.96 -> supply 1 mWETH -> 1.056 -> 1.152)
