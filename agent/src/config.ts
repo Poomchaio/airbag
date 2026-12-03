@@ -32,10 +32,13 @@ export const config = {
   // replanHfDropPct, or this many minutes pass.
   replanMinutes: num("PLANNER_REPLAN_MINUTES", 10),
   replanHfDropPct: 3,
-  triggerHf: 1.5,
-  emergencyHf: 1.1,
+  // Owner's risk profile lives onchain (wallet.triggerHf / targetHf); these are the fallback when the wallet
+  // predates it (read reverts): Balanced preset.
+  defaultTriggerHf: 1.5,
+  defaultTargetHf: 1.7,
+  targetMarginHf: 0.1, // non-emergency actions may not size HF above targetHf + this
+  emergencyHf: 1.1, // fixed in code, not owner-settable
   emergencyTargetHf: 1.3,
-  ruleTargetHf: 1.8,
   hfDropTriggerPct: 10, // HF dropped >10% vs the 15 min high
   divergencePct: 3, // oracle vs Uniswap % move gap
   divergenceMinConfidence: 0.6,

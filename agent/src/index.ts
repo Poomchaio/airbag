@@ -11,7 +11,7 @@ import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
 import { makeLogger, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
-import { check, maxAmount, NO_PLAN, plannerDue, rescue, type PlanMemo, type State } from "./safety.ts";
+import { check, maxAmount, NO_PLAN, plannerDue, rescue, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
 import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
@@ -39,6 +39,8 @@ let lastEmergencyHoldMs = 0;
 let lastPlan: PlanMemo = NO_PLAN;
 let divergenceFlagged = false;
 let uniswapDown = false;
+let profileSeen: string | undefined; // "trigger/target" or "default", to alert once on fallback or owner change
+let unreachableAlerted = false; // once per crash episode (HF below the owner's trigger)
 
 /** Last tx attempt in the local log: action, blocked, or a send with unknown status. */
 function lastLoggedActionMs(): number {
@@ -111,7 +113,7 @@ function emergencyProposal(s: State, div: boolean, uniOk: boolean): Proposal | n
 
 async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> {
   let { s, div } = snap;
-  log("trigger", { hf: round(s.hf), detail: `${kind}: ${snap.triggers.join(", ")}` });
+  log("trigger", { hf: round(s.hf), detail: `${kind}: ${snap.triggers.join(", ")}; profile ${s.triggerHf}/${s.targetHf}` });
 
   let proposal: Proposal;
   let meta: Meta;
@@ -212,12 +214,27 @@ async function tick() {
   const recentHfs = history.filter((h) => h.t >= nowMs - 900_000 && Number.isFinite(h.hf)).map((h) => h.hf); // no-debt HF is Infinity
   const hfHigh15m = recentHfs.length ? Math.max(...recentHfs) : s.hf;
   const triggers: string[] = [];
-  if (s.hf < config.triggerHf) triggers.push(`hf<${config.triggerHf}`);
+  if (s.hf < s.triggerHf) triggers.push(`hf<${s.triggerHf}`);
   if (s.hf < hfHigh15m * (1 - config.hfDropTriggerPct / 100)) triggers.push("hf_drop>10%/15m");
   if (m.spike) triggers.push("price>2sigma");
   if (div) triggers.push("oracle_divergence");
   if (PLAN_ONCE) triggers.push("manual");
   console.log(`tick hf=${round(s.hf, 3)} price=${round(s.priceColl, 2)} uni=${uni ? round(uni, 2) : "n/a"} gap=${cross ? round(cross.gapPct, 2) + "%" : "n/a"} triggers=[${triggers.join(",")}]`);
+
+  // Owner's risk profile: one alert when it is missing (old wallet: defaults) or the owner changes it.
+  const profile = s.profileOnchain ? `${s.triggerHf}/${s.targetHf}` : "default";
+  if (profile !== profileSeen) {
+    if (!s.profileOnchain) log("alert", { detail: `risk_profile_unavailable: wallet has no triggerHf/targetHf, using defaults ${s.triggerHf}/${s.targetHf}` });
+    else if (profileSeen) log("alert", { detail: `risk_profile_changed: ${profileSeen} -> ${profile} (trigger/target HF)` });
+    profileSeen = profile;
+  }
+  // The owner's target may be out of reach of today's caps and idle funds: say so once per crash episode.
+  const best = targetUnreachable(s);
+  if (best !== null && !unreachableAlerted) {
+    log("alert", { hf: round(s.hf), detail: `target_unreachable: target ${s.targetHf.toFixed(2)}, best ${best.toFixed(2)} with remaining caps / idle funds` });
+    unreachableAlerted = true;
+  }
+  if (s.hf >= s.triggerHf) unreachableAlerted = false;
 
   if (s.paused) return console.log("wallet paused: agent idle");
   const uniOk = uni !== undefined;
@@ -229,13 +246,14 @@ async function tick() {
       repay: { maxAmount: round(maxAmount(s, "repay", config.plannerCapShare), 6) },
       supply_collateral: { maxAmount: round(maxAmount(s, "supply_collateral", config.plannerCapShare), 6) },
       swap_to_stable: { maxAmount: round(maxAmount(s, "swap_to_stable", config.plannerCapShare), 6), allowed: uniOk && !div },
-      maxHealthFactorAfter: config.ruleTargetHf,
+      maxHealthFactorAfter: round(s.targetHf + config.targetMarginHf, 2),
       secondsUntilNextAction: Math.max(0, Math.ceil((lastActionMs + config.cooldownSeconds * 1000 - nowMs) / 1000)),
     },
     market: { ...m, spike: undefined },
     oracleCheck: cross
       ? { uniswapPrice: round(uni!, 2), oracleMovePct: round(cross.oracleMovePct, 2), uniswapMovePct: round(cross.uniMovePct, 2), gapPct: round(cross.gapPct, 2), oracle_divergence: div }
       : "unavailable",
+    riskProfile: { triggerHf: s.triggerHf, targetHf: s.targetHf, source: s.profileOnchain ? "owner (onchain)" : "default", bestReachableHf: best === null ? undefined : round(best, 3) },
     triggers,
   };
   const snap: Snap = { s, div, uniOk, uni, triggers, context };

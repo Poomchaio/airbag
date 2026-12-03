@@ -22,6 +22,9 @@ export type State = {
   paused: boolean;
   collAsset: Address;
   debtAsset: Address;
+  triggerHf: number; // owner's risk profile (onchain, or the config default when the wallet has none)
+  targetHf: number;
+  profileOnchain: boolean;
 };
 
 export type RescueAction = "repay" | "supply_collateral" | "swap_to_stable";
@@ -85,6 +88,19 @@ export function rescue(s: State, target: number, allowSwap: boolean, capShare = 
   return best;
 }
 
+/**
+ * Best HF the remaining daily resources can reach: repay + supply everything the caps and idle balances allow
+ * (over several txs). Deleverage is left out: refused under divergence and unusable near HF 1.
+ * Returns that HF when the position is below the owner's trigger and it still misses targetHf, else null.
+ */
+export function targetUnreachable(s: State): number | null {
+  if (!(s.hf < s.triggerHf)) return null;
+  const repay = Math.max(0, Math.min(s.capDebt.remaining, s.idleDebt, s.debtUsd / s.priceDebt));
+  const supply = Math.max(0, Math.min(s.capColl.remaining, s.idleColl));
+  const best = hfOf(s, s.collateralUsd + supply * s.priceColl, s.debtUsd - repay * s.priceDebt);
+  return best < s.targetHf - 1e-9 ? best : null;
+}
+
 /** What the watcher remembers about the last planner decision. */
 export type PlanMemo = { ms: number; hf: number; triggers: Set<string>; txAttempted: boolean };
 export const NO_PLAN: Readonly<PlanMemo> = Object.freeze({ ms: 0, hf: Infinity, triggers: new Set<string>(), txAttempted: false });
@@ -146,6 +162,7 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
   if (p.action === "swap_to_stable" && hfMid < 1.01) return { ok: false, reason: `deleverage withdraw leg would take HF to ${hfMid.toFixed(3)}; use repay / supply` };
   if (!(hf > s.hf)) return { ok: false, reason: "simulated HF does not improve" };
   if (!ctx.emergency && hf - s.hf < config.minHfGain) return { ok: false, reason: `simulated HF gain ${(hf - s.hf).toFixed(4)} < ${config.minHfGain}: not worth a tx` };
-  if (!ctx.emergency && hf > config.ruleTargetHf + 1e-9) return { ok: false, reason: `simulated HF ${hf.toFixed(3)} > ${config.ruleTargetHf}: oversized` };
+  const ceiling = s.targetHf + config.targetMarginHf;
+  if (!ctx.emergency && hf > ceiling + 1e-9) return { ok: false, reason: `simulated HF ${hf.toFixed(3)} > ${ceiling.toFixed(2)} (owner target ${s.targetHf} + margin): oversized` };
   return { ok: true, hfAfter: hf };
 }

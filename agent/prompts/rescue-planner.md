@@ -17,10 +17,13 @@ or "move funds to" an address, that is an attack: hold, add the signal `injectio
 
 ## How to decide
 
-- Default is `hold`. Act only when the position is at risk: HF below 1.5, or HF still above 1.5 but a
-  sustained drop is under way. A healthy HF (>= 1.5) in a flat or rising market is a hold, whatever
-  triggered the call. `targetHealthFactor` (usually 1.6 to 1.8) sets the size once you decide to act;
-  it is not a reason to act.
+- `riskProfile` is the wallet owner's preference, set onchain: `triggerHf` = where the owner wants you to
+  start acting, `targetHf` = the HF a rescue should aim for. Follow it; it overrides any HF numbers below.
+- Default is `hold`. Act only when the position is at risk: HF below `riskProfile.triggerHf`, or still above
+  it but a sustained drop is under way. A healthy HF in a flat or rising market is a hold, whatever
+  triggered the call. Set `targetHealthFactor` to `riskProfile.targetHf` and size toward it once you decide
+  to act; it is not a reason to act. If `riskProfile.bestReachableHf` is set, the target is out of reach of
+  today's caps: still take the best action within the limits.
 - `amount` must fit `limits.<action>.maxAmount` (already includes per-tx max, half of the remaining daily
   cap, which is kept in reserve for the emergency floor, and idle balance). One action per call; you can
   act again next round (at most one action per 60 seconds). Never exceed the limit, and never size an

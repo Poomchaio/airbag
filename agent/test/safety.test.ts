@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { config } from "../src/config.ts";
-import { check, maxAmount, NO_PLAN, plannerDue, rescue, simulate, type State } from "../src/safety.ts";
+import { check, maxAmount, NO_PLAN, plannerDue, rescue, simulate, targetUnreachable, type State } from "../src/safety.ts";
 import { rulePlan, type Proposal } from "../src/planner.ts";
 
 const WETH = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
@@ -22,7 +22,7 @@ function state(price: number, over: Partial<State> = {}): State {
     idleDebt: 2_000,
     capColl: { maxPerTx: 1, remaining: 3 },
     capDebt: { maxPerTx: 500, remaining: 2_000 },
-    slippageBps: 100,
+    slippageBps: 100, triggerHf: 1.5, targetHf: 1.7, profileOnchain: true,
     paused: false,
     collAsset: WETH,
     debtAsset: USDC,
@@ -225,4 +225,40 @@ test("plannerDue: superseded plan, then an emergency rescue -> planner due next 
   assert.equal(plannerDue(at, 1.25, trig, afterFloorTx, t0), true);
   assert.equal(NO_PLAN.txAttempted, false);
   assert.throws(() => ((NO_PLAN as { txAttempted: boolean }).txAttempted = true), "NO_PLAN is frozen");
+});
+
+// Owner risk profile (F1 presets): Conservative 1.8 / 2.0, Aggressive 1.3 / 1.4.
+const conservative = { triggerHf: 1.8, targetHf: 2.0 };
+const aggressive = { triggerHf: 1.3, targetHf: 1.4 };
+
+test("profile: rule plan acts below the owner's trigger and sizes toward the owner's target", () => {
+  const s = state(3000, conservative); // HF 1.6: healthy for Balanced, below Conservative's 1.8
+  assert.equal(rulePlan(state(3000), false, true).action, "hold");
+  const r = rulePlan(s, false, true);
+  assert.notEqual(r.action, "hold");
+  assert.equal(r.targetHealthFactor, 2.0);
+  assert.equal(check(r, s, ctx).ok, true);
+  // Aggressive: HF 1.44 is above its 1.3 trigger -> hold; at HF 1.28 it acts, toward 1.4 only.
+  assert.equal(rulePlan(state(2700, aggressive), false, true).action, "hold");
+  const a = rulePlan(state(2400, aggressive), false, true);
+  assert.equal(a.targetHealthFactor, 1.4);
+  assert.ok(simulate(state(2400, aggressive), a.action as "repay", Number(a.amount)).hf <= 1.4 + 1e-6);
+});
+
+test("profile: ceiling = owner target + margin", () => {
+  const supply1 = p({ action: "supply_collateral", asset: WETH, amount: "1" }); // HF 1.44 -> 1.584 at $2700
+  assert.equal(check(supply1, state(2700), ctx).ok, true, "Balanced: under 1.7 + 0.1");
+  assert.match(String((check(supply1, state(2700, aggressive), ctx) as { reason: string }).reason), /oversized/, "Aggressive: over 1.4 + 0.1");
+  assert.equal(check(supply1, state(2700, aggressive), { ...ctx, emergency: true }).ok, true, "the floor ignores the profile");
+});
+
+test("profile: target_unreachable decision", () => {
+  // 40% crash: all remaining caps (2k mUSDC + 2 idle mWETH) reach ~1.33, below Balanced 1.7 -> alert.
+  const crashed = state(1800);
+  const best = targetUnreachable(crashed)!;
+  assert.ok(best > 1.3 && best < 1.34, `best ${best}`);
+  assert.equal(targetUnreachable(state(2700, aggressive)), null, "HF 1.44 is above Aggressive's trigger: no episode");
+  assert.equal(targetUnreachable(state(2400, aggressive)), null, "HF 1.28 < 1.3, but 1.4 is reachable");
+  assert.ok(targetUnreachable(state(3000, conservative))! < 2.0, "Conservative 2.0 from HF 1.6 is out of reach");
+  assert.equal(targetUnreachable(state(3000)), null, "healthy: no episode");
 });

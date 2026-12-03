@@ -47,19 +47,19 @@ export function parseProposal(raw: string): { proposal: Proposal; error?: string
   return { proposal: { ...r.data, amount } };
 }
 
-/** Rule logic (fallback and PLANNER=rules): HF < 1.5 -> rescue toward HF 1.8, else hold. */
+/** Rule logic (fallback and PLANNER=rules): HF < owner triggerHf -> rescue toward owner targetHf, else hold. */
 export function rulePlan(s: State, divergence: boolean, uniswapOk: boolean): Proposal {
   const signals = divergence ? ["rule", "oracle_divergence"] : ["rule"];
-  if (s.hf >= config.triggerHf) return hold(`rule: HF ${s.hf.toFixed(3)} >= ${config.triggerHf}`, signals);
-  const r = rescue(s, config.ruleTargetHf, uniswapOk && !divergence, config.plannerCapShare);
+  if (s.hf >= s.triggerHf) return hold(`rule: HF ${s.hf.toFixed(3)} >= owner trigger ${s.triggerHf}`, signals);
+  const r = rescue(s, s.targetHf, uniswapOk && !divergence, config.plannerCapShare);
   if (!r) return hold("rule: no capped action improves HF", signals);
   return {
     action: r.action,
     asset: r.action === "repay" ? s.debtAsset : s.collAsset,
     amount: String(r.amount),
-    targetHealthFactor: config.ruleTargetHf,
+    targetHealthFactor: s.targetHf,
     confidence: 0.7,
-    reasoning: `rule: HF ${s.hf.toFixed(3)} < ${config.triggerHf}, ${r.action} ${r.amount} -> simulated HF ${r.hfAfter.toFixed(3)}`,
+    reasoning: `rule: HF ${s.hf.toFixed(3)} < owner trigger ${s.triggerHf}, ${r.action} ${r.amount} -> simulated HF ${r.hfAfter.toFixed(3)}`,
     signals,
   };
 }

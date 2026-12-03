@@ -8,7 +8,7 @@ import { check, type State } from "../src/safety.ts";
 const USDC = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512";
 const s = {
   hf: 1.28, collateralUsd: 24_000, debtUsd: 15_000, liqThreshold: 0.8, priceColl: 2400, priceDebt: 1, idleColl: 2, idleDebt: 2000,
-  capColl: { maxPerTx: 1, remaining: 3 }, capDebt: { maxPerTx: 500, remaining: 2000 }, slippageBps: 100, paused: false,
+  capColl: { maxPerTx: 1, remaining: 3 }, capDebt: { maxPerTx: 500, remaining: 2000 }, slippageBps: 100, triggerHf: 1.5, targetHf: 1.7, profileOnchain: true, paused: false,
   collAsset: "0x5FbDB2315678afecb367f032d93F642f64180aa3", debtAsset: USDC,
 } as State;
 const ctx = { divergence: false, uniswapOk: true, nowMs: 1e9, lastActionMs: 0, emergency: false };

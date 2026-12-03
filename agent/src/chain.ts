@@ -11,6 +11,8 @@ const walletAbi = parseAbi([
   "function policy(address) view returns (uint256 maxPerTx, uint256 dailyCap)",
   "function spentToday(address) view returns (uint256)",
   "function maxSlippageBps() view returns (uint256)",
+  "function triggerHf() view returns (uint256)",
+  "function targetHf() view returns (uint256)",
   "function repay(address pool, address asset, uint256 amount)",
   "function supplyCollateral(address pool, address asset, uint256 amount)",
   "function deleverage(address pool, address swapper, address collateralAsset, address debtAsset, uint256 collateralAmount, uint256 minOut)",
@@ -48,6 +50,12 @@ const erc20Abi = parseAbi(["function balanceOf(address) view returns (uint256)",
 
 export type Chain = Awaited<ReturnType<typeof connect>>;
 
+/** Owner risk profile from the two wallet reads; a missing read (old wallet, revert) -> config defaults. */
+export function riskProfile(trigger: bigint | undefined, target: bigint | undefined) {
+  if (trigger === undefined || target === undefined) return { triggerHf: config.defaultTriggerHf, targetHf: config.defaultTargetHf, profileOnchain: false };
+  return { triggerHf: Number(formatUnits(trigger, 18)), targetHf: Number(formatUnits(target, 18)), profileOnchain: true };
+}
+
 export async function connect() {
   const probe = createPublicClient({ transport: http(config.rpcUrl) });
   const chainId = await probe.getChainId();
@@ -73,7 +81,9 @@ export async function connect() {
   const w = { address: dep.wallet, abi: walletAbi } as const;
 
   async function readState(): Promise<State> {
-    const [acct, priceColl, priceDebt, idleColl, idleDebt, polColl, polDebt, spentColl, spentDebt, slippageBps, paused] = await Promise.all([
+    // A wallet deployed before the risk profile has no getters: those two reads fall back to the config default.
+    const profile = (fn: "triggerHf" | "targetHf") => pub.readContract({ ...w, functionName: fn }).catch(() => undefined);
+    const [acct, priceColl, priceDebt, idleColl, idleDebt, polColl, polDebt, spentColl, spentDebt, slippageBps, paused, trig, targ] = await Promise.all([
       pub.readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet] }),
       pub.readContract({ address: dep.oracle, abi: oracleAbi, functionName: "getPrice", args: [dep.mWETH] }),
       pub.readContract({ address: dep.oracle, abi: oracleAbi, functionName: "getPrice", args: [dep.mUSDC] }),
@@ -85,6 +95,8 @@ export async function connect() {
       pub.readContract({ ...w, functionName: "spentToday", args: [dep.mUSDC] }),
       pub.readContract({ ...w, functionName: "maxSlippageBps" }),
       pub.readContract({ ...w, functionName: "paused" }),
+      profile("triggerHf"),
+      profile("targetHf"),
     ]);
     const [collUsd8, debtUsd8, , lt] = acct;
     const hfRaw = acct[5];
@@ -108,6 +120,7 @@ export async function connect() {
       paused,
       collAsset: dep.mWETH,
       debtAsset: dep.mUSDC,
+      ...riskProfile(trig, targ),
     };
   }
 
