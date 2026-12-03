@@ -8,11 +8,11 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - Read the matching spec before building a feature. If code and spec disagree, update the spec in the same step.
 - Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 panel, F6 D1 + D3, Uniswap oracle cross-check.
 
-## Layout (`contracts/` built; `agent/`, `web/` planned)
+## Layout (`contracts/`, `agent/` built; `web/` planned)
 | Dir | Stack | Agent | Contents |
 |---|---|---|---|
 | `contracts/` | Solidity + Foundry | web-dev | GuardrailWallet, MockOracle, MockLendingPool (Aave v2 subset), MockSwap, MockToken |
-| `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher, Rescue Planner (LLM), Safety Checker, Watchdog (separate process) |
+| `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher (`src/index.ts`), Rescue Planner (`src/planner.ts`, prompt in `prompts/`), Safety Checker (`src/safety.ts`), HCS log (`src/hcs.ts`). Watchdog (separate process) is Day 3 |
 | `web/` | Vite + React + viem | web-dev | Owner Control Panel (F5), read-only without wallet |
 | `docs/` | Markdown | - | Plans, specs, prompts. Must stay in the repo |
 
@@ -20,7 +20,7 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - Hedera testnet EVM, chain id `296`. JSON-RPC relay `https://testnet.hashio.io/api`.
 - Explorer: HashScan testnet. Mirror node: `https://testnet.mirrornode.hedera.com`.
 - ENS on Sepolia.
-- Zero spend: testnet only. LLM = Groq free tier (`openai/gpt-oss-120b`) primary, Gemini Flash-Lite free tier fallback, rule logic last.
+- Zero spend: testnet only. LLM = Groq free tier (`openai/gpt-oss-120b`) primary, Gemini `gemini-3.5-flash-lite` fallback (2.5 Flash-Lite returns 404 for new keys), rule logic last. Both via OpenAI-compatible chat endpoints, one adapter.
 
 Current progress and next step: see `docs/plan.md` section "Status (handoff)". Tick spec acceptance boxes as features land.
 
@@ -40,7 +40,19 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
   Writes `contracts/deployments/<chainid>.json` (31337 is gitignored). Agent and web read addresses from that file.
 - Testnet deploy (UNVERIFIED; spends testnet HBAR, ask first): `set -a; . ../.env; set +a` then the same command with `--rpc-url $HEDERA_RPC_URL --slow`. Relay quirks are noted in `script/Deploy.s.sol`.
 - Simulator (F6, verified on anvil): `pnpm sim:status`, `pnpm price:crash [pct=40]`, `pnpm price:wick [pct=15]`, `pnpm price:reset`, `pnpm seed`, `pnpm liquidate [user]`. Wraps `contracts/script/sim.sh`. Env: `OWNER_ACCOUNT` / `LIQUIDATOR_ACCOUNT` (keystore names, default `airbag-owner` / `airbag-liquidator`), optional `KEYSTORE_PASSWORD_FILE` (else prompts; do not use `ETH_PASSWORD`, it breaks `cast call`), `RPC_URL` (default local anvil; `RPC_URL=$HEDERA_RPC_URL` for testnet), `STEPS`/`STEP_SECONDS`/`WICK_SECONDS`, `CAST_FLAGS`/`FORGE_FLAGS`. Loads root `.env` if present and refuses to run if it contains a private key (`_KEY=0x` or `PRIVATE_KEY=`).
-- Agent: `pnpm --filter agent dev` / `test` / `typecheck` (not scaffolded yet)
+- Agent (verified): `pnpm --filter agent test` / `typecheck` / `dev`. Node 22.18+ runs the `.ts` files directly (type stripping); `tsc` only typechecks.
+  - Config: `agent/.env` (secrets + `HCS_TOPIC_ID`), knobs and defaults in `agent/src/config.ts`, names in `agent/.env.example`. Addresses from `contracts/deployments/<chainId>.json` of `RPC_URL` (default anvil).
+  - `PLANNER=llm|rules|off` (off = emergency floor only, no LLM). `HCS_SINK=hcs|file` (default file on anvil, hcs elsewhere). `PLAN_ONCE=1` = one forced planner decision, logged, no tx, exit. `TICK_SECONDS` (default 15).
+  - HCS topic (testnet): `0.0.11713404` (created by `pnpm --filter agent hcs:create-topic`). Audit: `pnpm --filter agent hcs:verify` (mirror node) or `hcs:verify --local` (file sink) checks every reasoningHash against `agent/data/reasoning/<sha256>.json` (gitignored).
+  - D1 on anvil (verified): throwaway keystores `anvil-owner` / `anvil-liquidator` hold anvil's public keys 0 / 3 (`cast wallet import anvil-owner --private-key <anvil key 0> --unsafe-password <pw>`; the old `airbag-anvil-*` ones have an unknown password). Then
+    ```
+    export OWNER_ACCOUNT=anvil-owner LIQUIDATOR_ACCOUNT=anvil-liquidator KEYSTORE_PASSWORD_FILE=<pw file>
+    pnpm seed
+    cd agent && EVM_PRIVATE_KEY=<anvil key 1, public> TICK_SECONDS=5 node --env-file-if-exists=.env src/index.ts   # terminal 2
+    pnpm price:crash && pnpm liquidate && pnpm liquidate <wallet>   # twin liquidated, wallet reverts HealthFactorNotBelowOne
+    ```
+    `EVM_PRIVATE_KEY` overrides the EVM signer only, so the real agent key never signs local txs; startup refuses a signer that is not `wallet.agent()`.
+  - Testnet one-shot (verified, HCS only, no wallet tx): `cd agent && RPC_URL=https://testnet.hashio.io/api PLAN_ONCE=1 node --env-file-if-exists=.env src/index.ts`.
 - Web: `pnpm --filter web dev` / `build` / `lint` (not scaffolded yet)
 
 ## Hard event rules
@@ -70,3 +82,5 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
 - Agent daily caps roll over at UTC midnight (`block.timestamp / 1 days`); `seed` calls owner-only `resetSpent` so demos can be re-taken the same day.
 - Wallet `Paused(address)` / `Unpaused(address)` events come from OpenZeppelin `Pausable`. `ActionExecuted.kind` is `bytes32("REPAY" | "SUPPLY" | "DELEVERAGE")`; REPAY's amount is what the pool actually took. DELEVERAGE also emits `Deleveraged(collateralAsset, collateralAmount, debtAsset, received, repaid)`.
 - Groq free limit drops after Dec 14 2026 - fine for the event, not after.
+- Oracle cross-check compares percent moves since a baseline taken at agent start (mock oracle $3000 vs real Uniswap ~$1500). Start the agent after `seed`, before the crash; a restart mid-crash re-baselines and hides the divergence. In every crash demo the mock oracle diverges from Uniswap, so `oracle_divergence` is flagged and deleverage is refused.
+- With Deploy.s.sol caps (2000 mUSDC, 3 mWETH per day, 500 / 1 per tx) a 40% crash ends around HF 1.2-1.3, not 1.5. `seed` re-targets HF 1.6 on whatever collateral the wallet holds, so the position grows each take (agent-supplied mWETH stays in).

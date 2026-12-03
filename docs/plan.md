@@ -129,28 +129,29 @@ Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 control panel, F6 D1 + 
 
 ## Status (handoff)
 
-Updated 2026-12-03 end of Day 1. Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
+Updated 2026-12-03 end of Day 2 (agent). Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
 
 | Feature | Status | Evidence |
 |---|---|---|
 | F1 Guardrail Wallet | Done | 64 Foundry tests pass; deployed to Hedera testnet, wallet `0xaEF2bE46d071Ba806c3Ed084C4E4C098BCFDc9C6` (contract 0.0.11713153) |
-| F3 Position Rescue Actions | Contracts done | repay / supply / atomic deleverage tested; no testnet rescue tx yet (needs F2) |
-| F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate verified on anvil; testnet only `sim:status` run so far |
-| F2 Liquidation Defense Agents | Next (Day 2) | not started |
-| F4 Decision Log & Auto-Pause | Day 2 | not started |
+| F3 Position Rescue Actions | Contracts done, agent drives them | repay / supply via the agent verified on anvil; no testnet rescue tx yet |
+| F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate verified on anvil; D1 with the agent verified on anvil; testnet only `sim:status` so far |
+| F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; 28 agent tests pass |
+| F4 Decision Log & Auto-Pause | Logger done; Watchdog is Day 3 | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash |
 | F5 Owner Control Panel | Day 3 | not started |
 | F7 ENS Agent Profile | Day 3, after F5 | not started |
 | F8 Paid Data (x402) | Last, only if time | not started |
 | README / FEEDBACK.md / video | Day 4 | not started |
 
-Testnet deployment: addresses in `contracts/deployments/296.json`. Accounts (public): owner `0x5de86640248ffd7f48ff5859ab7970ced832cf5e`, agent `0xbcfb201e43089b5f2ed28124027c7535135f0aee`, watchdog `0x9b893a11ce227feef03b1a9e49738d89c1eb3f30`, liquidator `0x49d5931c88d3c3bdb3cbb2e15c5a631cc989dc7b`. Owner and liquidator keys are in Foundry keystores `airbag-owner` / `airbag-liquidator`; root `.env` holds public addresses only.
+Testnet deployment: addresses in `contracts/deployments/296.json`. Accounts (public): owner `0x5de86640248ffd7f48ff5859ab7970ced832cf5e`, agent `0xbcfb201e43089b5f2ed28124027c7535135f0aee` (Hedera `0.0.11693533`), watchdog `0x9b893a11ce227feef03b1a9e49738d89c1eb3f30`, liquidator `0x49d5931c88d3c3bdb3cbb2e15c5a631cc989dc7b`. Owner and liquidator keys are in Foundry keystores `airbag-owner` / `airbag-liquidator`; root `.env` holds public config only. `agent/.env` holds the agent key, Groq / Gemini keys and `HCS_TOPIC_ID`.
 
-Day 2 needs from the owner (via secure prompt, never chat): Groq API key, optional Gemini API key, agent private key (goes only into `agent/.env`).
-
-Day 2 notes from Day 1 reviews:
-- Rescue Planner must send `minOut >= wallet.minOutFloor(...)` for deleverage; event kinds are REPAY, SUPPLY, DELEVERAGE (+ `Deleveraged` event with received / repaid).
-- Deleverage cannot rescue once HF is already near 1 (pool blocks the withdraw step); fall back to repay / supply.
-- 40% crash takes HF 1.6 -> 0.96. Full rescue at 40% uses the whole 2000 mUSDC daily cap plus a 2 mWETH supply (HF ~1.33). Run `seed` between demo takes.
+Day 3 next:
+- Watchdog (F4) as a separate process with its own key: read the topic from the mirror node, apply the alert rules, `pause()` with the watchdog key. Message types and `detail` meanings are in the F4 spec table.
+- D1 on testnet: needs the owner keystore password for `seed` / `price:crash` (interactive), then run the agent with `RPC_URL=$HEDERA_RPC_URL`. Hashio gas behaviour for the agent's txs is unverified.
+- D3: put an injection line in a `NEWS_FILE`; check the planner holds with `injection_attempt` and the Watchdog pauses.
+- Uniswap integration lines for the README: `agent/src/uniswap.ts` (`uniswapPrice`, `divergence`) and the `UNISWAP INTEGRATION` block in `agent/src/index.ts` `tick()`.
+- Decide on demo caps: 40% crash ends at HF ~1.2-1.3 with current caps, not 1.5 (F2 spec). Fix `seed` position growth (F6 spec).
+- D2 rule bot baseline: rule logic exists (`PLANNER=rules`), side-by-side run not done.
 
 ## Open questions
 

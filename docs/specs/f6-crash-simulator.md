@@ -35,7 +35,7 @@ Tiny script with fixed rule `if HF < 1.5 repay to HF 1.8`. Same data, same walle
 
 ## Acceptance criteria
 
-- [ ] Each scenario runs from one command and is repeatable (price/seed/liquidate scripts verified on anvil; full D1-D3 need F2 + F4)
+- [ ] Each scenario runs from one command and is repeatable (price/seed/liquidate scripts verified on anvil; D1 with the agent verified on anvil 2026-12-03; D2/D3 pending). Known issue: `seed` re-targets HF 1.6 on the collateral the wallet already holds, so collateral and debt grow every take (10 -> 12 -> 14 mWETH) while caps stay fixed, and the final HF after a 40% crash drops take by take (1.26 -> 1.21). Fix idea: seed withdraws collateral above 10 mWETH (owner `ownerWithdrawCollateral`) before re-targeting.
 - [ ] D1 + D3 (and D2 if done) recorded for the demo video: 2-4 min, >= 720p, own voice, no speed-up
 - [ ] D2 produces a comparison table (fees spent, final HF, liquidated yes/no)
 
