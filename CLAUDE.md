@@ -52,7 +52,7 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
 ## Conventions
 - Never use the Unicode em dash character. Use `-`.
 - Never add an AI agent as git co-author.
-- Never commit secrets. `.env` must be gitignored. Owner and liquidator keys only in Foundry keystores (`--account`); agent and watchdog keys only in their own process env (`agent/.env`). Commit `.env.example` with names only.
+- Never commit secrets. `.env` must be gitignored. Owner and liquidator keys only in Foundry keystores (`--account`); the agent key only in `agent/.env`; the watchdog key only in its own env (`watchdog/.env` or a separate process env), never in `agent/.env`. Commit `.env.example` with names only.
 - Do not push without the owner's approval.
 - Separate keys: owner, agent, watchdog, plus a liquidator for the demo. The agent key must never be able to withdraw, unpause or become owner (`transferOwnership` to agent/watchdog reverts).
 - Contract addresses, pool and swap targets come from config, not hard-coded (ENS track checks this too).
