@@ -1,0 +1,20 @@
+# deps
+node_modules/
+
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+# local anvil deployments (chain 31337) are throwaway
+contracts/deployments/31337.json
+
+# build / misc
+dist/
+coverage/
+.DS_Store
+*.log
