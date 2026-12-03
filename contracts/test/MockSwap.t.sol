@@ -5,14 +5,10 @@ import {Base} from "./Base.t.sol";
 import {MockSwap} from "../src/mocks/MockSwap.sol";
 
 contract MockSwapTest is Base {
-    MockSwap swapper;
     address bob = makeAddr("bob");
 
     function setUp() public override {
-        super.setUp();
-        swapper = new MockSwap(oracle);
-        usdc.mint(address(swapper), 100_000e6);
-        weth.mint(address(swapper), 100e18);
+        super.setUp(); // swapper funded with 1M mUSDC, 500 mWETH
         weth.mint(bob, 1e18);
         vm.prank(bob);
         weth.approve(address(swapper), type(uint256).max);
@@ -39,9 +35,9 @@ contract MockSwapTest is Base {
     }
 
     function test_SwapWithoutLiquidityReverts() public {
-        weth.mint(bob, 100e18);
+        weth.mint(bob, 400e18);
         vm.prank(bob);
-        vm.expectRevert(); // ERC20InsufficientBalance on payout
-        swapper.swap(address(weth), address(usdc), 100e18, 0);
+        vm.expectRevert(); // ERC20InsufficientBalance on payout (401 * 2991 > 1M)
+        swapper.swap(address(weth), address(usdc), 401e18, 0);
     }
 }

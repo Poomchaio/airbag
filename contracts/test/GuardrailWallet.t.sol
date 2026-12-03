@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Base} from "./Base.t.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {GuardrailWallet} from "../src/GuardrailWallet.sol";
+import {MockToken} from "../src/mocks/MockToken.sol";
+import {MockLendingPool} from "../src/mocks/MockLendingPool.sol";
+
+/// @dev F1 acceptance criteria. Rescue outcomes (HF) live in Rescue.t.sol.
+contract GuardrailWalletTest is Base {
+    event ActionExecuted(bytes32 indexed kind, address indexed target, address indexed token, uint256 amount);
+    event Paused(address account);
+
+    // ------------------------------------------------ within limits executes + emits
+
+    function test_RepayWithinLimitsEmits() public {
+        vm.expectEmit(address(wallet));
+        emit ActionExecuted("REPAY", address(pool), address(usdc), 500e6);
+        vm.prank(agent);
+        wallet.repay(address(pool), address(usdc), 500e6);
+        assertEq(pool.debtOf(address(wallet), address(usdc)), 14_500e6);
+        assertEq(wallet.spentToday(address(usdc)), 500e6);
+        assertEq(usdc.allowance(address(wallet), address(pool)), 0);
+    }
+
+    function test_SupplyWithinLimitsEmits() public {
+        vm.expectEmit(address(wallet));
+        emit ActionExecuted("SUPPLY", address(pool), address(weth), 1e18);
+        vm.prank(agent);
+        wallet.supplyCollateral(address(pool), address(weth), 1e18);
+        assertEq(pool.collateralOf(address(wallet), address(weth)), 11e18);
+    }
+
+    function test_WithdrawCollateralAndSwapEmit() public {
+        vm.expectEmit(address(wallet));
+        emit ActionExecuted("WITHDRAW", address(pool), address(weth), 0.5e18);
+        vm.prank(agent);
+        wallet.withdrawCollateral(address(pool), address(weth), 0.5e18);
+
+        vm.expectEmit(address(wallet));
+        emit ActionExecuted("SWAP", address(swapper), address(weth), 0.5e18);
+        vm.prank(agent);
+        wallet.swap(address(swapper), address(weth), address(usdc), 0.5e18, 1_495e6);
+        assertEq(usdc.balanceOf(address(wallet)), 2_000e6 + 1_495.5e6);
+        assertEq(weth.allowance(address(wallet), address(swapper)), 0);
+    }
+
+    // ------------------------------------------------ caps
+
+    function test_OverMaxPerTxReverts() public {
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.ExceedsMaxPerTx.selector, address(usdc), 501e6, 500e6));
+        wallet.repay(address(pool), address(usdc), 501e6);
+    }
+
+    function test_OverDailyCapRevertsSameDayAndWorksNextDay() public {
+        usdc.mint(address(wallet), 1_000e6);
+        vm.startPrank(agent);
+        for (uint256 i; i < 4; ++i) {
+            wallet.repay(address(pool), address(usdc), 500e6);
+        }
+        assertEq(wallet.spentToday(address(usdc)), 2_000e6);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.ExceedsDailyCap.selector, address(usdc), 2_001e6, 2_000e6));
+        wallet.repay(address(pool), address(usdc), 1e6);
+
+        vm.warp(block.timestamp + 1 days);
+        assertEq(wallet.spentToday(address(usdc)), 0);
+        wallet.repay(address(pool), address(usdc), 500e6);
+        vm.stopPrank();
+        assertEq(wallet.spentToday(address(usdc)), 500e6);
+    }
+
+    function test_DailyCapResetsAtUtcMidnight() public {
+        uint256 midnight = 20_000 days; // a UTC day boundary
+        vm.warp(midnight - 1);
+        usdc.mint(address(wallet), 1_000e6);
+        vm.startPrank(agent);
+        for (uint256 i; i < 4; ++i) {
+            wallet.repay(address(pool), address(usdc), 500e6);
+        }
+        vm.warp(midnight); // one second later, new UTC day
+        wallet.repay(address(pool), address(usdc), 500e6);
+        vm.stopPrank();
+    }
+
+    function test_CapsAreTrackedPerToken() public {
+        vm.startPrank(agent);
+        wallet.repay(address(pool), address(usdc), 500e6);
+        wallet.supplyCollateral(address(pool), address(weth), 1e18);
+        vm.stopPrank();
+        assertEq(wallet.spentToday(address(usdc)), 500e6);
+        assertEq(wallet.spentToday(address(weth)), 1e18);
+    }
+
+    function test_TokenWithoutPolicyReverts() public {
+        MockToken other = new MockToken("Other", "OTH", 18);
+        vm.prank(owner);
+        wallet.setToken(address(other), true); // allowlisted but caps default to 0
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.ExceedsMaxPerTx.selector, address(other), 1, 0));
+        wallet.supplyCollateral(address(pool), address(other), 1);
+    }
+
+    function test_ZeroAmountReverts() public {
+        vm.prank(agent);
+        vm.expectRevert(GuardrailWallet.ZeroAmount.selector);
+        wallet.repay(address(pool), address(usdc), 0);
+    }
+
+    // ------------------------------------------------ allowlists
+
+    function test_NonAllowlistedTargetReverts() public {
+        MockLendingPool otherPool = new MockLendingPool(oracle);
+        vm.startPrank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        wallet.repay(address(otherPool), address(usdc), 1e6);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        wallet.supplyCollateral(address(otherPool), address(weth), 1e18);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        wallet.withdrawCollateral(address(otherPool), address(weth), 1e18);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(otherPool)));
+        wallet.swap(address(otherPool), address(weth), address(usdc), 1e18, 0);
+        vm.stopPrank();
+    }
+
+    function test_RemovedTargetReverts() public {
+        vm.prank(owner);
+        wallet.setTarget(address(pool), false);
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TargetNotAllowed.selector, address(pool)));
+        wallet.repay(address(pool), address(usdc), 1e6);
+    }
+
+    function test_NonAllowlistedTokenReverts() public {
+        MockToken other = new MockToken("Other", "OTH", 18);
+        vm.startPrank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TokenNotAllowed.selector, address(other)));
+        wallet.supplyCollateral(address(pool), address(other), 1);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TokenNotAllowed.selector, address(other)));
+        wallet.swap(address(swapper), address(weth), address(other), 1e17, 0); // tokenOut checked too
+        vm.stopPrank();
+    }
+
+    // ------------------------------------------------ roles
+
+    function test_NonAgentCannotCallActions() public {
+        address[3] memory callers = [owner, watchdog, attacker];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.startPrank(callers[i]);
+            vm.expectRevert(GuardrailWallet.NotAgent.selector);
+            wallet.repay(address(pool), address(usdc), 1e6);
+            vm.expectRevert(GuardrailWallet.NotAgent.selector);
+            wallet.supplyCollateral(address(pool), address(weth), 1e18);
+            vm.expectRevert(GuardrailWallet.NotAgent.selector);
+            wallet.withdrawCollateral(address(pool), address(weth), 1e18);
+            vm.expectRevert(GuardrailWallet.NotAgent.selector);
+            wallet.swap(address(swapper), address(weth), address(usdc), 1e17, 0);
+            vm.stopPrank();
+        }
+    }
+
+    function test_AgentCannotUseOwnerFunctions() public {
+        bytes memory err = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, agent);
+        vm.startPrank(agent);
+        vm.expectRevert(err);
+        wallet.withdraw(address(usdc), 1e6, agent);
+        vm.expectRevert(err);
+        wallet.setPolicy(address(usdc), type(uint256).max, type(uint256).max);
+        vm.expectRevert(err);
+        wallet.setTarget(attacker, true);
+        vm.expectRevert(err);
+        wallet.setToken(address(usdc), true);
+        vm.expectRevert(err);
+        wallet.openPosition(address(pool), address(weth), 0, address(usdc), 1e6);
+        vm.expectRevert(err);
+        wallet.unpause();
+        vm.expectRevert(err);
+        wallet.transferOwnership(agent);
+        vm.expectRevert(GuardrailWallet.NotOwnerOrWatchdog.selector);
+        wallet.pause();
+        vm.stopPrank();
+    }
+
+    function test_OwnerWithdrawsToAnyAddress() public {
+        address cold = makeAddr("cold");
+        vm.prank(owner);
+        wallet.withdraw(address(usdc), 2_000e6, cold);
+        assertEq(usdc.balanceOf(cold), 2_000e6);
+    }
+
+    function test_ConstructorRejectsBadRoles() public {
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        new GuardrailWallet(owner, address(0), watchdog);
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        new GuardrailWallet(owner, agent, address(0));
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        new GuardrailWallet(owner, owner, watchdog); // agent must not be the owner
+        vm.expectRevert(GuardrailWallet.InvalidRoles.selector);
+        new GuardrailWallet(owner, agent, agent);
+    }
+
+    // ------------------------------------------------ pause
+
+    function test_PausedBlocksAllAgentActions() public {
+        vm.prank(owner);
+        wallet.pause();
+        vm.startPrank(agent);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        wallet.repay(address(pool), address(usdc), 1e6);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        wallet.supplyCollateral(address(pool), address(weth), 1e18);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        wallet.withdrawCollateral(address(pool), address(weth), 1e18);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        wallet.swap(address(swapper), address(weth), address(usdc), 1e17, 0);
+        vm.stopPrank();
+    }
+
+    function test_WatchdogCanPauseButNotUnpause() public {
+        vm.expectEmit(address(wallet));
+        emit Paused(watchdog);
+        vm.prank(watchdog);
+        wallet.pause();
+        assertTrue(wallet.paused());
+
+        vm.prank(watchdog);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, watchdog));
+        wallet.unpause();
+
+        vm.prank(owner);
+        wallet.unpause();
+        vm.prank(agent);
+        wallet.repay(address(pool), address(usdc), 1e6); // works again
+    }
+
+    function test_StrangerCannotPause() public {
+        vm.prank(attacker);
+        vm.expectRevert(GuardrailWallet.NotOwnerOrWatchdog.selector);
+        wallet.pause();
+    }
+
+    function test_OwnerCanStillWithdrawWhilePaused() public {
+        vm.startPrank(owner);
+        wallet.pause();
+        wallet.withdraw(address(weth), 2e18, owner);
+        vm.stopPrank();
+        assertEq(weth.balanceOf(owner), 2e18);
+    }
+}
