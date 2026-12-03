@@ -12,7 +12,7 @@ Kept deliberately minimal. Spend-limit wallets already exist (Coinbase Agentic W
 
 | Role | Key | Can |
 |---|---|---|
-| Owner | Human wallet (MetaMask on Hedera EVM) | Set policy, withdraw, pause, unpause |
+| Owner | Human wallet (MetaMask on Hedera EVM) | Set policy, withdraw, pause, unpause, unwind the position (repay, pull collateral) without the agent |
 | Agent | Agent EOA key (hot) | Call typed actions only. Cannot withdraw or transfer to arbitrary addresses |
 | Watchdog | Separate key held by alert watcher (F4) | `pause()` only |
 
@@ -48,6 +48,8 @@ function resetSpent(address token) external onlyOwner; // clear the agent's dail
 function setSlippageGuard(address oracle, uint256 maxSlippageBps) external onlyOwner;
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
 function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps
+function ownerRepay(address pool, address asset, uint256 amount) external onlyOwner;              // exit path, no caps, works while paused
+function ownerWithdrawCollateral(address pool, address asset, uint256 amount) external onlyOwner; // into this wallet, then withdraw(); no caps, works while paused
 function transferOwnership(address newOwner) public onlyOwner; // reverts for the agent or watchdog address
 function pause() external;            // owner or watchdog
 function unpause() external onlyOwner;

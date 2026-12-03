@@ -208,6 +208,20 @@ contract GuardrailWallet is Ownable, Pausable {
         }
     }
 
+    /// @notice Owner exit path: repay the wallet's debt from wallet funds. No caps, works while paused.
+    /// @param amount type(uint256).max repays the full debt.
+    function ownerRepay(address pool, address asset, uint256 amount) external onlyOwner {
+        IERC20(asset).forceApprove(pool, amount);
+        ILendingPool(pool).repay(asset, amount, VARIABLE_RATE, address(this));
+        IERC20(asset).forceApprove(pool, 0);
+    }
+
+    /// @notice Owner exit path: pull collateral from the pool into this wallet (then use `withdraw`).
+    /// No caps, works while paused. The pool still enforces HF >= 1.
+    function ownerWithdrawCollateral(address pool, address asset, uint256 amount) external onlyOwner {
+        ILendingPool(pool).withdraw(asset, amount, address(this));
+    }
+
     /// @notice Ownership can never move to the agent or watchdog key (keeps the three roles separate).
     function transferOwnership(address newOwner) public override onlyOwner {
         if (newOwner == agent || newOwner == watchdog) revert InvalidRoles();

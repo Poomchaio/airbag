@@ -264,6 +264,37 @@ contract GuardrailWalletTest is Base {
         assertEq(wallet.owner(), newOwner);
     }
 
+    /// @dev Owner can fully unwind the position without the agent, even while paused.
+    function test_OwnerUnwindsPositionWhilePaused() public {
+        vm.startPrank(owner);
+        wallet.pause();
+        usdc.transfer(address(wallet), 15_000e6); // borrowed funds back in; wallet now holds 17k
+        wallet.ownerRepay(address(pool), address(usdc), type(uint256).max);
+        wallet.ownerWithdrawCollateral(address(pool), address(weth), type(uint256).max);
+        wallet.withdraw(address(weth), weth.balanceOf(address(wallet)), owner);
+        wallet.withdraw(address(usdc), usdc.balanceOf(address(wallet)), owner);
+        vm.stopPrank();
+
+        assertEq(pool.debtOf(address(wallet), address(usdc)), 0);
+        assertEq(pool.collateralOf(address(wallet), address(weth)), 0);
+        assertEq(weth.balanceOf(owner), 12e18);
+        assertEq(usdc.balanceOf(owner), 2_000e6);
+        assertEq(usdc.allowance(address(wallet), address(pool)), 0);
+    }
+
+    function test_OwnerExitFunctionsAreOwnerOnly() public {
+        address[2] memory callers = [agent, watchdog];
+        for (uint256 i; i < callers.length; ++i) {
+            bytes memory err = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, callers[i]);
+            vm.startPrank(callers[i]);
+            vm.expectRevert(err);
+            wallet.ownerRepay(address(pool), address(usdc), 1e6);
+            vm.expectRevert(err);
+            wallet.ownerWithdrawCollateral(address(pool), address(weth), 1e18);
+            vm.stopPrank();
+        }
+    }
+
     function test_OwnerWithdrawsToAnyAddress() public {
         address cold = makeAddr("cold");
         vm.prank(owner);
