@@ -116,6 +116,10 @@ contract GuardrailWalletTest is Base {
         for (uint256 i; i < 4; ++i) {
             wallet.repay(address(pool), address(usdc), 500e6);
         }
+        vm.expectRevert(
+            abi.encodeWithSelector(GuardrailWallet.ExceedsDailyCap.selector, address(usdc), 2_001e6, 2_000e6)
+        );
+        wallet.repay(address(pool), address(usdc), 1e6); // still the same day at 23:59:59
         vm.warp(midnight); // one second later, new UTC day
         wallet.repay(address(pool), address(usdc), 500e6);
         vm.stopPrank();

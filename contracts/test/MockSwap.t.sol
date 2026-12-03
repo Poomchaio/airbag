@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Base} from "./Base.t.sol";
+import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {MockSwap} from "../src/mocks/MockSwap.sol";
 
 contract MockSwapTest is Base {
@@ -36,8 +37,11 @@ contract MockSwapTest is Base {
 
     function test_SwapWithoutLiquidityReverts() public {
         weth.mint(bob, 400e18);
+        uint256 out = swapper.quote(address(weth), address(usdc), 401e18); // 401 * 2991 > 1M liquidity
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, address(swapper), 1_000_000e6, out)
+        );
         vm.prank(bob);
-        vm.expectRevert(); // ERC20InsufficientBalance on payout (401 * 2991 > 1M)
         swapper.swap(address(weth), address(usdc), 401e18, 0);
     }
 }

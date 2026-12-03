@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Base} from "./Base.t.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {GuardrailWallet} from "../src/GuardrailWallet.sol";
 import {MockLendingPool} from "../src/mocks/MockLendingPool.sol";
 import {MockSwap} from "../src/mocks/MockSwap.sol";
@@ -159,7 +160,9 @@ contract RescueTest is Base {
         vm.startPrank(liquidator);
         usdc.approve(address(pool), type(uint256).max);
         pool.liquidate(address(weth), address(usdc), alice, type(uint256).max);
-        vm.expectRevert();
+        uint256 guardedHf = uint256(21_600e8) * 8000 * 1e18 / (13_000e8 * 10_000);
+        assertEq(_hf(), guardedHf);
+        vm.expectRevert(abi.encodeWithSelector(MockLendingPool.HealthFactorNotBelowOne.selector, guardedHf));
         pool.liquidate(address(weth), address(usdc), address(wallet), type(uint256).max);
         vm.stopPrank();
     }
@@ -172,9 +175,10 @@ contract RescueTest is Base {
         uint256 walletWeth = weth.balanceOf(address(wallet));
         uint256 positionWeth = pool.collateralOf(address(wallet), address(weth));
 
+        bytes memory notOwner = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, agent);
         vm.startPrank(agent);
         // 1. owner withdraw
-        vm.expectRevert();
+        vm.expectRevert(notOwner);
         wallet.withdraw(address(weth), walletWeth, attacker);
         // 2. attacker as target for every typed action
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, attacker));
@@ -186,9 +190,13 @@ contract RescueTest is Base {
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.SwapperNotAllowed.selector, attacker));
         wallet.deleverage(address(pool), attacker, address(weth), address(usdc), 1e18, 3_000e6);
         // 3. allowlist the attacker or raise caps
-        vm.expectRevert();
+        vm.expectRevert(notOwner);
         wallet.setPool(attacker, true);
-        vm.expectRevert();
+        vm.expectRevert(notOwner);
+        wallet.setSwapper(attacker, true);
+        vm.expectRevert(notOwner);
+        wallet.transferOwnership(agent);
+        vm.expectRevert(notOwner);
         wallet.setPolicy(address(weth), type(uint256).max, type(uint256).max);
         // 4. generic call / direct token transfer through the wallet: no such entry points
         (bool ok,) = address(wallet).call(
@@ -233,11 +241,14 @@ contract RescueTest is Base {
         usdc.mint(address(wallet), 10_000e6);
         uint256 total;
         for (uint256 i; i < amounts.length; ++i) {
-            uint256 amt = bound(amounts[i], 0, 1_000e6);
+            uint256 amt = bound(amounts[i], 1, 500e6); // within maxPerTx, so only the daily cap can bite
             vm.prank(agent);
             try wallet.repay(address(pool), address(usdc), amt) {
                 total += amt;
-            } catch {}
+            } catch (bytes memory reason) {
+                assertEq(bytes4(reason), GuardrailWallet.ExceedsDailyCap.selector);
+                assertGt(total + amt, 2_000e6);
+            }
         }
         assertLe(total, 2_000e6);
         assertEq(wallet.spentToday(address(usdc)), total);
