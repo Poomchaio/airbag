@@ -33,7 +33,7 @@ The wallet itself is the borrower on the lending pool, so collateral and debt li
 
 ```solidity
 // Agent actions
-function repay(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused;
+function repay(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused; // caps + event count only what the pool took (<= debt)
 function supplyCollateral(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused;
 // Atomic: withdraw collateral into the wallet -> swap via swapper -> repay. Reverts unless minOut >= oracle floor,
 // the wallet really received >= minOut, and HF strictly improves. Charges only the collateral token's caps.

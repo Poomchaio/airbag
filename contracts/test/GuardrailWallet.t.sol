@@ -25,6 +25,24 @@ contract GuardrailWalletTest is Base {
         assertEq(usdc.allowance(address(wallet), address(pool)), 0);
     }
 
+    /// @dev Repay larger than the remaining debt: only what the pool took is charged and emitted.
+    function test_RepayOverDebtChargesOnlyPaid() public {
+        vm.startPrank(liquidator); // a third party repays most of the wallet's debt
+        usdc.approve(address(pool), 14_800e6);
+        pool.repay(address(usdc), 14_800e6, 2, address(wallet));
+        vm.stopPrank();
+
+        vm.expectEmit(address(wallet));
+        emit ActionExecuted("REPAY", address(pool), address(usdc), 200e6);
+        vm.prank(agent);
+        wallet.repay(address(pool), address(usdc), 500e6);
+
+        assertEq(pool.debtOf(address(wallet), address(usdc)), 0);
+        assertEq(wallet.spentToday(address(usdc)), 200e6);
+        assertEq(usdc.allowance(address(wallet), address(pool)), 0);
+        assertEq(usdc.balanceOf(address(wallet)), 1_800e6); // leftover stays in the wallet
+    }
+
     function test_SupplyWithinLimitsEmits() public {
         vm.expectEmit(address(wallet));
         emit ActionExecuted("SUPPLY", address(pool), address(weth), 1e18);

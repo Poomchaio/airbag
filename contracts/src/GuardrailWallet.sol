@@ -83,14 +83,16 @@ contract GuardrailWallet is Ownable, Pausable {
 
     // ---------------------------------------------------------------- agent actions
 
-    /// @notice Repay this wallet's debt from idle funds in the wallet.
+    /// @notice Repay this wallet's debt from idle funds in the wallet. Only the amount the pool actually
+    /// takes (capped at the debt) counts toward the caps and is emitted; any rest stays in the wallet.
     function repay(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused {
         _requirePool(pool);
-        _spend(asset, amount);
+        uint256 spentBefore = _checkCaps(asset, amount);
         IERC20(asset).forceApprove(pool, amount);
-        ILendingPool(pool).repay(asset, amount, VARIABLE_RATE, address(this));
-        IERC20(asset).forceApprove(pool, 0); // pool may take less than amount (debt cap)
-        emit ActionExecuted(REPAY, pool, asset, amount);
+        uint256 paid = ILendingPool(pool).repay(asset, amount, VARIABLE_RATE, address(this));
+        IERC20(asset).forceApprove(pool, 0);
+        _recordSpend(asset, spentBefore, paid);
+        emit ActionExecuted(REPAY, pool, asset, paid);
     }
 
     /// @notice Add idle collateral from the wallet to this wallet's position.
@@ -233,13 +235,21 @@ contract GuardrailWallet is Ownable, Pausable {
     /// 2x dailyCap across midnight (cap at 23:59, cap again at 00:00). Upgrade path: rolling 24h window
     /// or a token bucket refilling dailyCap / 1 days per second.
     function _spend(address token, uint256 amount) private {
+        _recordSpend(token, _checkCaps(token, amount), amount);
+    }
+
+    /// @return spentBefore Agent spend of `token` so far in the current UTC day.
+    function _checkCaps(address token, uint256 amount) private view returns (uint256 spentBefore) {
         if (!allowedTokens[token]) revert TokenNotAllowed(token);
         if (amount == 0) revert ZeroAmount();
         Policy memory p = policy[token];
         if (amount > p.maxPerTx) revert ExceedsMaxPerTx(token, amount, p.maxPerTx);
-        uint256 spentAfter = spentToday(token) + amount;
-        if (spentAfter > p.dailyCap) revert ExceedsDailyCap(token, spentAfter, p.dailyCap);
+        spentBefore = spentToday(token);
+        if (spentBefore + amount > p.dailyCap) revert ExceedsDailyCap(token, spentBefore + amount, p.dailyCap);
+    }
+
+    function _recordSpend(address token, uint256 spentBefore, uint256 amount) private {
         _spentDay[token] = block.timestamp / 1 days;
-        _spent[token] = spentAfter;
+        _spent[token] = spentBefore + amount;
     }
 }
