@@ -1,5 +1,16 @@
 {
   "name": "airbag",
   "private": true,
-  "packageManager": "pnpm@10.28.2"
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "contracts:build": "cd contracts && forge build",
+    "contracts:test": "cd contracts && forge test -vv",
+    "contracts:fmt": "cd contracts && forge fmt --check",
+    "price:crash": "bash contracts/script/sim.sh crash",
+    "price:wick": "bash contracts/script/sim.sh wick",
+    "price:reset": "bash contracts/script/sim.sh reset",
+    "seed": "bash contracts/script/sim.sh seed",
+    "liquidate": "bash contracts/script/sim.sh liquidate",
+    "sim:status": "bash contracts/script/sim.sh status"
+  }
 }
