@@ -62,7 +62,7 @@ Coordination messages also go to HCS (F4), so the multi-agent flow is visible on
 }
 ```
 
-Invalid JSON or schema fail -> treated as `hold` and logged. The schema is strict (zod): unknown keys, unknown actions, non-decimal amounts, reasoning > 500 chars all fail. For `hold`, `asset` may be `""` and `amount` `"0"`.
+Invalid JSON or schema fail -> treated as `hold` and logged. The schema is strict (zod): unknown keys, unknown actions, non-decimal amounts or more than 30 integer / 18 fraction digits, signals that are not 1-40 printable ASCII chars, reasoning > 500 chars all fail. The amount is canonicalized (`000500.10` -> `500.1`) before check, send and log. For `hold`, `asset` may be `""` and `amount` `"0"`.
 
 ## Decision logic the LLM must weigh (prompt content)
 

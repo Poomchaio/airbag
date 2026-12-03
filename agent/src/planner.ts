@@ -10,11 +10,11 @@ export const ProposalSchema = z
   .object({
     action: z.enum(["hold", "repay", "supply_collateral", "swap_to_stable"]),
     asset: z.string().regex(/^(0x[0-9a-fA-F]{40})?$/), // may be "" for hold
-    amount: z.string().regex(/^\d+(\.\d{1,18})?$/),
+    amount: z.string().regex(/^\d{1,30}(\.\d{1,18})?$/), // bounded so it always fits an HCS message
     targetHealthFactor: z.number().min(1).max(10),
     confidence: z.number().min(0).max(1),
     reasoning: z.string().max(500),
-    signals: z.array(z.string().max(40)).max(10),
+    signals: z.array(z.string().regex(/^[\x20-\x7e]{1,40}$/)).max(10), // printable ASCII: 40 chars = 40 bytes
   })
   .strict(); // extra keys (e.g. a smuggled "to" address) are a schema fail
 export type Proposal = z.infer<typeof ProposalSchema>;
@@ -42,7 +42,9 @@ export function parseProposal(raw: string): { proposal: Proposal; error?: string
     const error = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ").slice(0, 300);
     return { proposal: hold(`invalid LLM output: ${error}`, ["invalid_output"]), error };
   }
-  return { proposal: r.data };
+  // Canonical amount ("000500.10" -> "500.1"): what is checked, sent and logged is the same short string.
+  const amount = r.data.amount.replace(/^0+(?=\d)/, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  return { proposal: { ...r.data, amount } };
 }
 
 /** Rule logic (fallback and PLANNER=rules): HF < 1.5 -> rescue toward HF 1.8, else hold. */

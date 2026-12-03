@@ -20,8 +20,13 @@ test("reasoning is capped at 300 chars", () => {
   assert.equal(JSON.parse(encodeMsg({ ...base, reasoning: "r".repeat(400) })).reasoning.length, 300);
 });
 
-test("message that cannot fit throws instead of chunking", () => {
-  assert.throws(() => encodeMsg({ ...base, signals: Array(100).fill("s".repeat(40)) }));
+test("message that cannot fit falls back to a minimal one, never dropped or chunked", () => {
+  const out = encodeMsg({ ...base, type: "action", tx: "0x" + "b".repeat(64), reasoningHash: "a".repeat(64), agent: "x".repeat(2000) });
+  assert.ok(Buffer.byteLength(out) <= MAX_HCS_BYTES);
+  const m = JSON.parse(out);
+  assert.equal(m.detail, "truncated");
+  assert.equal(m.tx, "0x" + "b".repeat(64));
+  assert.equal(m.reasoningHash, "a".repeat(64));
 });
 
 test("reasoningHash matches the stored reasoning file", () => {

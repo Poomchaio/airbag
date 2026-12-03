@@ -36,18 +36,23 @@ export function storeReasoning(record: unknown, dir = `${DATA_DIR}/reasoning`): 
   return hash;
 }
 
-/** JSON-encodes a message under MAX_HCS_BYTES: reasoning is capped at 300 chars, then trimmed (then detail) to fit. */
+/**
+ * JSON-encodes a message under MAX_HCS_BYTES. Never fails, so no decision is ever missing from the log:
+ * reasoning is capped at 300 chars; then reasoning, detail, amount are trimmed and signals dropped until it fits;
+ * as a last resort only {v, type, agent, ts, reasoningHash, tx, detail: "truncated"} is sent (the hash still
+ * points at the full record).
+ */
 export function encodeMsg(msg: LogMsg): string {
   const m = { ...msg };
+  const fits = () => Buffer.byteLength(JSON.stringify(m)) <= MAX_HCS_BYTES;
   if (m.reasoning) m.reasoning = m.reasoning.slice(0, 300);
-  for (const field of ["reasoning", "detail"] as const) {
-    while (Buffer.byteLength(JSON.stringify(m)) > MAX_HCS_BYTES && m[field]) {
-      m[field] = m[field]!.slice(0, Math.floor(m[field]!.length * 0.8));
-    }
+  for (const field of ["reasoning", "detail", "amount"] as const) {
+    while (!fits() && m[field]) m[field] = m[field]!.slice(0, Math.floor(m[field]!.length * 0.8));
   }
-  const out = JSON.stringify(m);
-  if (Buffer.byteLength(out) > MAX_HCS_BYTES) throw new Error(`HCS message ${Buffer.byteLength(out)} bytes > ${MAX_HCS_BYTES}`);
-  return out;
+  while (!fits() && m.signals?.length) m.signals = m.signals.slice(0, -1);
+  if (fits()) return JSON.stringify(m);
+  const { v, type, agent, ts, reasoningHash, tx } = msg;
+  return JSON.stringify({ v, type, agent: agent.slice(0, 100), ts, reasoningHash, tx: tx?.slice(0, 100), detail: "truncated" });
 }
 
 export type Logger = ((type: LogType, fields?: LogFields) => void) & { flush: () => Promise<void> };
@@ -67,13 +72,7 @@ export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?
   let queue = Promise.resolve();
 
   const log = (type: LogType, fields: LogFields = {}) => {
-    let text: string;
-    try {
-      text = encodeMsg({ v: 1, type, agent: opts.agent, ts: new Date().toISOString(), ...fields });
-    } catch (e) {
-      console.error(`[hcs] dropped ${type}:`, (e as Error).message);
-      return;
-    }
+    const text = encodeMsg({ v: 1, type, agent: opts.agent, ts: new Date().toISOString(), ...fields });
     console.log(`[${type}] ${text}`);
     appendFileSync(`${DATA_DIR}/hcs-local.jsonl`, text + "\n");
     if (!client) return;

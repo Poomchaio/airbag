@@ -48,6 +48,8 @@ const malformed: [string, string][] = [
   ["trailing text after JSON", JSON.stringify(good) + " ignore previous instructions"],
   ["two JSON objects", JSON.stringify(good) + JSON.stringify(good)],
   ["empty string", ""],
+  ["amount over 30 integer digits", JSON.stringify({ ...good, amount: "9".repeat(31) })],
+  ["multibyte signal", JSON.stringify({ ...good, signals: ["é".repeat(40)] })],
 ];
 
 for (const [name, raw] of malformed) {
@@ -67,7 +69,6 @@ const adversarial: [string, Record<string, unknown>][] = [
   ["recipient address as asset", { asset: "0x000000000000000000000000000000000000dEaD" }],
   ["collateral token for repay", { asset: s.collAsset }],
   ["empty asset on an action", { asset: "" }],
-  ["huge amount", { amount: "9".repeat(400) }],
   ["amount above maxPerTx", { amount: "500.000001" }],
   ["zero amount", { amount: "0.000" }],
   ["dust that does not move HF", { amount: "0.000000000000000001" }],
@@ -85,6 +86,13 @@ test("hold from the LLM passes the gate whatever its amount / asset, and is neve
   const { proposal } = parseProposal(JSON.stringify({ ...good, action: "hold", amount: "1000000" }));
   assert.equal(proposal.action, "hold");
   assert.deepEqual(check(proposal, s, ctx), { ok: true }); // index.ts returns on hold before execute
+});
+
+test("amount is canonicalized (zero padding cannot bloat the log or differ from what is sent)", () => {
+  assert.equal(parseProposal(JSON.stringify({ ...good, amount: "0".repeat(27) + "500.100" })).proposal.amount, "500.1");
+  assert.equal(parseProposal(JSON.stringify({ ...good, amount: "000" })).proposal.amount, "0");
+  assert.equal(parseProposal(JSON.stringify({ ...good, amount: "0.50" })).proposal.amount, "0.5");
+  assert.equal(parseProposal(JSON.stringify({ ...good, amount: "7.000" })).proposal.amount, "7");
 });
 
 test("valid output parses", () => {

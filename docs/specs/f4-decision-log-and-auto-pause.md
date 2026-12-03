@@ -42,7 +42,7 @@ Full reasoning text stored locally (or on a free host) keyed by hash, so the HCS
 
 Built: `agent/data/reasoning/<sha256>.json` (gitignored) holds the full record (triggers, the exact planner context, provider, raw LLM output, parse error, proposal, verdict); `reasoningHash` = sha256 of that file's bytes. `pnpm --filter agent hcs:verify` re-checks every hash from the mirror node.
 
-Size: `reasoning` is cut to 300 chars, then `reasoning` / `detail` are trimmed until the JSON is <= 1024 bytes; a message that still does not fit is dropped with an error (never chunked). Extra fields used: `signals` (planner signals) and `detail` (free text, below).
+Size: `reasoning` is cut to 300 chars, then `reasoning`, `detail`, `amount` are trimmed and `signals` dropped until the JSON is <= 1024 bytes. If it still does not fit, a minimal `{v, type, agent, ts, reasoningHash, tx, detail: "truncated"}` is sent. A message is never dropped and never chunked. Extra fields used: `signals` (planner signals) and `detail` (free text, below).
 
 What each type means (for the Watchdog, Day 3):
 
