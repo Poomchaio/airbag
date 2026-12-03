@@ -33,18 +33,17 @@ contract GuardrailWalletTest is Base {
         assertEq(pool.collateralOf(address(wallet), address(weth)), 11e18);
     }
 
-    function test_WithdrawCollateralAndSwapEmit() public {
+    function test_DeleverageWithinLimitsEmitsAndChargesCollateralCapOnce() public {
         vm.expectEmit(address(wallet));
-        emit ActionExecuted("WITHDRAW", address(pool), address(weth), 0.5e18);
+        emit ActionExecuted("DELEVERAGE", address(pool), address(weth), 0.5e18);
         vm.prank(agent);
-        wallet.withdrawCollateral(address(pool), address(weth), 0.5e18);
-
-        vm.expectEmit(address(wallet));
-        emit ActionExecuted("SWAP", address(swapper), address(weth), 0.5e18);
-        vm.prank(agent);
-        wallet.swap(address(swapper), address(weth), address(usdc), 0.5e18, 1_495e6);
-        assertEq(usdc.balanceOf(address(wallet)), 2_000e6 + 1_495.5e6);
+        wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 0.5e18, 1_495e6);
+        assertEq(pool.debtOf(address(wallet), address(usdc)), 15_000e6 - 1_495.5e6);
+        assertEq(usdc.balanceOf(address(wallet)), 2_000e6); // all swap output went to debt
+        assertEq(wallet.spentToday(address(weth)), 0.5e18);
+        assertEq(wallet.spentToday(address(usdc)), 0);
         assertEq(weth.allowance(address(wallet), address(swapper)), 0);
+        assertEq(usdc.allowance(address(wallet), address(pool)), 0);
     }
 
     // ------------------------------------------------ caps
@@ -105,6 +104,17 @@ contract GuardrailWalletTest is Base {
         wallet.supplyCollateral(address(pool), address(other), 1);
     }
 
+    function test_SlippageGuardValidation() public {
+        vm.startPrank(owner);
+        vm.expectRevert(GuardrailWallet.InvalidSlippage.selector);
+        wallet.setSlippageGuard(address(oracle), 10_001);
+        wallet.setSlippageGuard(address(0), 100);
+        vm.stopPrank();
+        vm.prank(agent);
+        vm.expectRevert(GuardrailWallet.OracleNotSet.selector);
+        wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
+    }
+
     function test_ZeroAmountReverts() public {
         vm.prank(agent);
         vm.expectRevert(GuardrailWallet.ZeroAmount.selector);
@@ -121,9 +131,9 @@ contract GuardrailWalletTest is Base {
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(otherPool)));
         wallet.supplyCollateral(address(otherPool), address(weth), 1e18);
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(otherPool)));
-        wallet.withdrawCollateral(address(otherPool), address(weth), 1e18);
+        wallet.deleverage(address(otherPool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.SwapperNotAllowed.selector, address(otherPool)));
-        wallet.swap(address(otherPool), address(weth), address(usdc), 1e18, 0);
+        wallet.deleverage(address(pool), address(otherPool), address(weth), address(usdc), 1e17, 300e6);
         vm.stopPrank();
     }
 
@@ -132,7 +142,7 @@ contract GuardrailWalletTest is Base {
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PoolNotAllowed.selector, address(swapper)));
         wallet.repay(address(swapper), address(usdc), 1e6);
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.SwapperNotAllowed.selector, address(pool)));
-        wallet.swap(address(pool), address(weth), address(usdc), 1e17, 0);
+        wallet.deleverage(address(pool), address(pool), address(weth), address(usdc), 1e17, 300e6);
         vm.stopPrank();
     }
 
@@ -157,7 +167,9 @@ contract GuardrailWalletTest is Base {
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TokenNotAllowed.selector, address(other)));
         wallet.supplyCollateral(address(pool), address(other), 1);
         vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TokenNotAllowed.selector, address(other)));
-        wallet.swap(address(swapper), address(weth), address(other), 1e17, 0); // tokenOut checked too
+        wallet.deleverage(address(pool), address(swapper), address(weth), address(other), 1e17, 0); // debt asset too
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.TokenNotAllowed.selector, address(weth)));
+        wallet.deleverage(address(pool), address(swapper), address(weth), address(weth), 1e17, 0); // same asset
         vm.stopPrank();
     }
 
@@ -172,9 +184,7 @@ contract GuardrailWalletTest is Base {
             vm.expectRevert(GuardrailWallet.NotAgent.selector);
             wallet.supplyCollateral(address(pool), address(weth), 1e18);
             vm.expectRevert(GuardrailWallet.NotAgent.selector);
-            wallet.withdrawCollateral(address(pool), address(weth), 1e18);
-            vm.expectRevert(GuardrailWallet.NotAgent.selector);
-            wallet.swap(address(swapper), address(weth), address(usdc), 1e17, 0);
+            wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
             vm.stopPrank();
         }
     }
@@ -192,6 +202,8 @@ contract GuardrailWalletTest is Base {
         wallet.setToken(address(usdc), true);
         vm.expectRevert(err);
         wallet.openPosition(address(pool), address(weth), 0, address(usdc), 1e6);
+        vm.expectRevert(err);
+        wallet.setSlippageGuard(address(oracle), 10_000);
         vm.expectRevert(err);
         wallet.unpause();
         vm.expectRevert(err);
@@ -230,9 +242,7 @@ contract GuardrailWalletTest is Base {
         vm.expectRevert(Pausable.EnforcedPause.selector);
         wallet.supplyCollateral(address(pool), address(weth), 1e18);
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        wallet.withdrawCollateral(address(pool), address(weth), 1e18);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        wallet.swap(address(swapper), address(weth), address(usdc), 1e17, 0);
+        wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
         vm.stopPrank();
     }
 

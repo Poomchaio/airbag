@@ -51,6 +51,7 @@ abstract contract Base is Test {
         wallet.setToken(address(usdc), true);
         wallet.setPolicy(address(usdc), 500e6, 2_000e6);
         wallet.setPolicy(address(weth), 1e18, 3e18);
+        wallet.setSlippageGuard(address(oracle), 100); // deleverage minOut >= oracle quote - 1%
         vm.stopPrank();
 
         // owner funds the wallet, opens 10 mWETH / 15k mUSDC (HF 1.6), keeps 2 mWETH idle,

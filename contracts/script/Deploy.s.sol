@@ -54,6 +54,7 @@ contract Deploy is Script {
         wallet.setToken(address(usdc), true);
         wallet.setPolicy(address(usdc), 500e6, 2_000e6);
         wallet.setPolicy(address(weth), 1e18, 3e18);
+        wallet.setSlippageGuard(address(oracle), 100); // deleverage minOut >= oracle quote - 1%
 
         // Guarded position: 10 mWETH ($30k) / 15k mUSDC -> HF 1.6. Borrowed mUSDC goes back to the owner;
         // the wallet keeps an idle buffer (2k mUSDC, 2 mWETH) for the agent's rescues.

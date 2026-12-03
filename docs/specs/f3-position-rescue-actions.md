@@ -14,7 +14,7 @@ The LLM never calls these directly. Flow: Rescue Planner (LLM) proposes JSON -> 
 |---|---|---|---|
 | 1 | Repay | Wallet holds idle stablecoin | `MockLendingPool.repay(asset, amount, rateMode=2, onBehalfOf=wallet)` |
 | 2 | Supply collateral | Wallet holds idle collateral token | `MockLendingPool.deposit(asset, amount, onBehalfOf=wallet, referralCode=0)` |
-| 3 | Deleverage (swap + repay) | No idle funds. Sell part of collateral for stablecoin, then repay | `withdraw` collateral -> `MockSwap.swap(tokenIn, tokenOut, amountIn, minOut)` -> `repay` |
+| 3 | Deleverage (swap + repay) | No idle funds. Sell part of collateral for stablecoin, then repay | One atomic wallet call `deleverage(pool, swapper, collateral, debt, amount, minOut)`: `withdraw` collateral -> `MockSwap.swap` -> `repay`. Reverts if minOut < oracle quote - `maxSlippageBps`, the fill is short, or HF does not improve. Only works while the withdrawn slice keeps HF >= 1 (pool checks after the withdraw leg); below that use 1 or 2 |
 | - | Read position | Every Market Watcher tick | `MockLendingPool.getUserAccountData(wallet)` -> HF, collateral, debt |
 
 Choosing between 1, 2 and 3 is part of the Rescue Planner's decision: cheapest fix that reaches the target HF.
@@ -46,7 +46,7 @@ The pool follows the Aave v2 interface, so pointing the agent at a real Aave v2 
 
 - [ ] Repay via Guardrail Wallet raises HF, tx on HashScan
 - [ ] Supply collateral via Guardrail Wallet raises HF
-- [ ] (Should) Deleverage via Guardrail Wallet: withdraw + swap + repay raises HF, with `minOut` slippage check
+- [ ] (Should) Deleverage via Guardrail Wallet: atomic withdraw + swap + repay raises HF, with oracle-floored `minOut` check
 - [ ] Pool and swap addresses come from config
 
 ## Out of scope

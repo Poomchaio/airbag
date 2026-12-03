@@ -27,6 +27,7 @@ The wallet itself is the borrower on the lending pool, so collateral and debt li
 | `allowedPools[address]` | Lending pools the agent may use (MockLendingPool). Nothing else |
 | `allowedSwappers[address]` | Swap targets the agent may use (MockSwap). Nothing else |
 | `allowedTokens[token]` | Tokens the agent may touch |
+| `oracle`, `maxSlippageBps` | Price source and max slippage for deleverage: `minOut >= oracleQuote * (10000 - maxSlippageBps) / 10000` |
 
 ## Interface (draft)
 
@@ -34,14 +35,16 @@ The wallet itself is the borrower on the lending pool, so collateral and debt li
 // Agent actions
 function repay(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused;
 function supplyCollateral(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused;
-function withdrawCollateral(address pool, address asset, uint256 amount) external onlyAgent whenNotPaused; // only into this wallet, for deleverage
-function swap(address swapper, address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut) external onlyAgent whenNotPaused;
+// Atomic: withdraw collateral into the wallet -> swap via swapper -> repay. Reverts unless minOut >= oracle floor,
+// the wallet really received >= minOut, and HF strictly improves. Charges only the collateral token's caps.
+function deleverage(address pool, address swapper, address collateralAsset, address debtAsset, uint256 collateralAmount, uint256 minOut) external onlyAgent whenNotPaused;
 
 // Owner
 function setPolicy(address token, uint256 maxPerTx, uint256 dailyCap) external onlyOwner;
 function setPool(address pool, bool allowed) external onlyOwner;
 function setSwapper(address swapper, bool allowed) external onlyOwner;
 function setToken(address token, bool allowed) external onlyOwner;
+function setSlippageGuard(address oracle, uint256 maxSlippageBps) external onlyOwner;
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
 function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps
 function pause() external;            // owner or watchdog
@@ -49,13 +52,14 @@ function unpause() external onlyOwner;
 
 // Views
 function spentToday(address token) external view returns (uint256); // agent spend in the current UTC day
+function minOutFloor(address tokenIn, address tokenOut, uint256 amountIn) external view returns (uint256);
 
 // Events
 event ActionExecuted(bytes32 kind, address target, address token, uint256 amount);
 event Paused(address by);
 ```
 
-Caps count every action on its token: a deleverage (withdrawCollateral + swap of the same collateral) uses the collateral token's cap twice.
+No agent action can lower the health factor: repay and supply always raise it, deleverage checks it. There is no standalone withdraw or swap for the agent (a compromised key could otherwise walk HF down within caps and get the wallet liquidated, or donate funds through a bad swap).
 
 Blocked actions revert. The agent logs the revert reason to HCS (F4), which triggers the watchdog.
 
@@ -72,6 +76,7 @@ Blocked actions revert. The agent logs the revert reason to HCS (F4), which trig
 - [ ] Cumulative amount > `dailyCap` in same day reverts
 - [ ] Non-allowlisted pool, swapper or token reverts (a pool is not accepted as a swapper and vice versa)
 - [ ] Agent cannot call `withdraw` or move funds to any other address
+- [ ] Agent cannot lower HF; deleverage with minOut below the oracle floor, a short fill, or a worse HF reverts
 - [ ] When paused, all agent actions revert; watchdog can pause, cannot unpause
 - [ ] Foundry tests cover every line above
 - [ ] Deployed on Hedera testnet, visible on HashScan
