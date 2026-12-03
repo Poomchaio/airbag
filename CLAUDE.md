@@ -66,5 +66,5 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
 - Use EVM addresses for contract calls, not `0.0.x` IDs.
 - HF math: HF 1.6 * (1 - 30%) = 1.12, not < 1. A 40% crash (default `price:crash`) is needed to make the unguarded twin liquidatable.
 - Agent daily caps roll over at UTC midnight (`block.timestamp / 1 days`); `seed` calls owner-only `resetSpent` so demos can be re-taken the same day.
-- Wallet `Paused(address)` / `Unpaused(address)` events come from OpenZeppelin `Pausable`. `ActionExecuted.kind` is `bytes32("REPAY" | "SUPPLY" | "DELEVERAGE")`; REPAY's amount is what the pool actually took.
+- Wallet `Paused(address)` / `Unpaused(address)` events come from OpenZeppelin `Pausable`. `ActionExecuted.kind` is `bytes32("REPAY" | "SUPPLY" | "DELEVERAGE")`; REPAY's amount is what the pool actually took. DELEVERAGE also emits `Deleveraged(collateralAsset, collateralAmount, debtAsset, received, repaid)`.
 - Groq free limit drops after Dec 14 2026 - fine for the event, not after.

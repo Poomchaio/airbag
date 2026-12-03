@@ -62,6 +62,14 @@ contract GuardrailWallet is Ownable, Pausable {
     error HealthFactorNotImproved(uint256 before, uint256 after_);
 
     event ActionExecuted(bytes32 indexed kind, address indexed target, address indexed token, uint256 amount);
+    /// @notice Extra detail for deleverage: the sale price is received / collateralAmount.
+    event Deleveraged(
+        address indexed collateralAsset,
+        uint256 collateralAmount,
+        address indexed debtAsset,
+        uint256 received,
+        uint256 repaid
+    );
     event PolicySet(address indexed token, uint256 maxPerTx, uint256 dailyCap);
     event PoolSet(address indexed pool, bool allowed);
     event SwapperSet(address indexed swapper, bool allowed);
@@ -141,12 +149,13 @@ contract GuardrailWallet is Ownable, Pausable {
         if (received < minOut) revert SlippageExceeded(received, minOut);
 
         IERC20(debtAsset).forceApprove(pool, received);
-        ILendingPool(pool).repay(debtAsset, received, VARIABLE_RATE, address(this));
+        uint256 repaid = ILendingPool(pool).repay(debtAsset, received, VARIABLE_RATE, address(this));
         IERC20(debtAsset).forceApprove(pool, 0);
 
         uint256 hfAfter = _healthFactor(pool);
         if (hfAfter <= hfBefore) revert HealthFactorNotImproved(hfBefore, hfAfter);
         emit ActionExecuted(DELEVERAGE, pool, collateralAsset, collateralAmount);
+        emit Deleveraged(collateralAsset, collateralAmount, debtAsset, received, repaid);
     }
 
     // ---------------------------------------------------------------- owner

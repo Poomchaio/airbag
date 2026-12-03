@@ -12,6 +12,13 @@ import {MockLendingPool} from "../src/mocks/MockLendingPool.sol";
 contract GuardrailWalletTest is Base {
     event ActionExecuted(bytes32 indexed kind, address indexed target, address indexed token, uint256 amount);
     event Paused(address account);
+    event Deleveraged(
+        address indexed collateralAsset,
+        uint256 collateralAmount,
+        address indexed debtAsset,
+        uint256 received,
+        uint256 repaid
+    );
 
     // ------------------------------------------------ within limits executes + emits
 
@@ -54,6 +61,8 @@ contract GuardrailWalletTest is Base {
     function test_DeleverageWithinLimitsEmitsAndChargesCollateralCapOnce() public {
         vm.expectEmit(address(wallet));
         emit ActionExecuted("DELEVERAGE", address(pool), address(weth), 0.5e18);
+        vm.expectEmit(address(wallet));
+        emit Deleveraged(address(weth), 0.5e18, address(usdc), 1_495.5e6, 1_495.5e6);
         vm.prank(agent);
         wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 0.5e18, 1_495e6);
         assertEq(pool.debtOf(address(wallet), address(usdc)), 15_000e6 - 1_495.5e6);

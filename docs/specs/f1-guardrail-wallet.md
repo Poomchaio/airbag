@@ -62,6 +62,7 @@ function minOutFloor(address tokenIn, address tokenOut, uint256 amountIn) extern
 // Events
 event ActionExecuted(bytes32 kind, address target, address token, uint256 amount);
 event Paused(address by);
+event Deleveraged(address collateralAsset, uint256 collateralAmount, address debtAsset, uint256 received, uint256 repaid); // with ActionExecuted(DELEVERAGE); sale price for the HCS log
 ```
 
 No agent action can lower the health factor: repay and supply always raise it, deleverage checks it. There is no standalone withdraw or swap for the agent (a compromised key could otherwise walk HF down within caps and get the wallet liquidated, or donate funds through a bad swap).
