@@ -9,7 +9,8 @@ import { sha256 } from "../src/hcs.ts";
 type Msg = { seq: number | string; type?: string; action?: string; reasoningHash?: unknown };
 const parse = (seq: number | string, text: string): Msg => {
   try {
-    return { seq, ...JSON.parse(text) };
+    const body = JSON.parse(text);
+    return typeof body === "object" && body !== null ? { ...body, seq } : { seq, type: "unparseable" }; // seq last: not spoofable
   } catch {
     return { seq, type: "unparseable" }; // anyone can read the topic; never trust message bodies
   }
@@ -45,7 +46,8 @@ for (const msg of msgs) {
         : "MISMATCH";
   if (status === "missing") missing++;
   else if (status !== "ok") bad++;
-  console.log(`#${msg.seq} ${msg.type} ${msg.action ?? ""} ${hash.slice(0, 12)}... ${status}`);
+  const clean = (v: unknown) => String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "?").slice(0, 40); // no terminal escapes
+  console.log(`#${msg.seq} ${clean(msg.type)} ${clean(msg.action)} ${clean(hash.slice(0, 12))}... ${status}`);
 }
 console.log(`${msgs.length} messages, ${checked} with reasoningHash: ${checked - missing - bad} match, ${missing} missing locally, ${bad} invalid or mismatched`);
 process.exit(bad ? 1 : 0);

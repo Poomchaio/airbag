@@ -6,6 +6,7 @@
 //   pnpm --filter agent dev                 # run the loop
 //   PLAN_ONCE=1 pnpm --filter agent dev     # one forced planner decision, logged, no tx sent, then exit
 import { readFileSync } from "node:fs";
+import { BaseError, ContractFunctionRevertedError } from "viem";
 import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
 import { makeLogger, storeReasoning } from "./hcs.ts";
@@ -15,11 +16,14 @@ import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
 const round = (x: number, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) : x);
-/** Error text safe for the public HCS log: viem's short message only, URLs (may embed RPC keys) redacted. */
+/** Error text safe for the public HCS log: decoded revert name + viem's short message, URLs (may embed RPC keys) redacted. */
 const safeErr = (e: unknown) => {
   console.error(e); // full error to stdout only
   const err = e as { shortMessage?: string; name?: string };
-  return String(err?.shortMessage ?? err?.name ?? "error").replace(/https?:\/\/\S+/g, "<rpc>").slice(0, 300);
+  const rev = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
+  const revName = rev instanceof ContractFunctionRevertedError ? rev.data?.errorName : undefined;
+  const text = `${revName ? `${revName}: ` : ""}${err?.shortMessage ?? err?.name ?? "error"}`;
+  return text.replace(/https?:\/\/\S+/g, "<rpc>").slice(0, 300);
 };
 
 const chain = await connect();
@@ -35,10 +39,14 @@ let lastPlan: PlanMemo = NO_PLAN;
 let divergenceFlagged = false;
 let uniswapDown = false;
 
+/** Last tx attempt in the local log: action, blocked, or a send with unknown status. */
 function lastLoggedActionMs(): number {
   try {
-    const line = readFileSync(`${DATA_DIR}/hcs-local.jsonl`, "utf8").trim().split("\n").reverse().find((l) => l.includes('"type":"action"'));
-    const ms = line ? Date.parse(JSON.parse(line).ts) : 0;
+    const attempt = (m: { type?: string; detail?: string; tx?: string }) =>
+      m.type === "action" || m.type === "blocked" || (m.type === "alert" && (!!m.tx || !!m.detail?.startsWith("send status unknown")));
+    const lines = readFileSync(`${DATA_DIR}/hcs-local.jsonl`, "utf8").trim().split("\n").reverse();
+    const last = lines.map((l) => JSON.parse(l)).find(attempt);
+    const ms = last ? Date.parse(last.ts) : 0;
     return Number.isFinite(ms) && ms <= Date.now() ? ms : 0;
   } catch {
     return 0;
@@ -128,7 +136,6 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
         nowMs,
         lastActionMs,
         emergency: kind === "emergency",
-        watcherTrigger: snap.triggers.some((t) => t !== "manual"),
       });
   const reasoningHash = storeReasoning({ ts: new Date(nowMs).toISOString(), kind, triggers: snap.triggers, context: snap.context, ...meta, proposal, verdict });
   log("proposal", {

@@ -20,8 +20,17 @@ export function priceFromSqrt(sqrtPriceX96: bigint, dec0: number, dec1: number, 
   return assetIsToken1 ? token0PerToken1 : 1 / token0PerToken1;
 }
 
-/** UNISWAP INTEGRATION: current asset price from the pool's slot0 (e.g. WETH in USDC). Throws on RPC failure. */
-export async function uniswapPrice(): Promise<number> {
+/** UNISWAP INTEGRATION: current asset price from the pool's slot0 (e.g. WETH in USDC). Throws on RPC failure or
+ * when the whole read (incl. the first-call decimals lookup) exceeds UNISWAP_TIMEOUT_MS. */
+export function uniswapPrice(): Promise<number> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`uniswap read over ${config.uniswap.timeoutMs}ms`)), config.uniswap.timeoutMs);
+  });
+  return Promise.race([read(), deadline]).finally(() => clearTimeout(timer));
+}
+
+async function read(): Promise<number> {
   const pool = config.uniswap.pool;
   if (!decimals) {
     const [t0, t1] = await Promise.all([

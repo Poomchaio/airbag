@@ -111,7 +111,6 @@ export type Ctx = {
   nowMs: number;
   lastActionMs: number;
   emergency: boolean; // proposal comes from the deterministic emergency floor
-  watcherTrigger: boolean; // a deterministic Market Watcher trigger is active (never derived from LLM signals)
 };
 export type Verdict = { ok: true; hfAfter?: number } | { ok: false; reason: string };
 
@@ -124,12 +123,6 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
 
   const expected = p.action === "repay" ? s.debtAsset : s.collAsset;
   if (p.asset.toLowerCase() !== expected.toLowerCase()) return { ok: false, reason: `asset ${p.asset} not valid for ${p.action}` };
-
-  // Non-emergency actions need a real watcher trigger once HF is healthy, so an injected or overeager planner
-  // cannot spend the caps before the crash.
-  if (!ctx.emergency && s.hf >= config.triggerHf && !ctx.watcherTrigger) {
-    return { ok: false, reason: `HF ${s.hf.toFixed(3)} >= ${config.triggerHf} and no watcher trigger` };
-  }
 
   const amount = Number(p.amount);
   if (!(amount > 0) || !Number.isFinite(amount)) return { ok: false, reason: "amount must be > 0" };
@@ -152,6 +145,7 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
   const { hf, hfMid } = simulate(s, p.action, amount);
   if (p.action === "swap_to_stable" && hfMid < 1.01) return { ok: false, reason: `deleverage withdraw leg would take HF to ${hfMid.toFixed(3)}; use repay / supply` };
   if (!(hf > s.hf)) return { ok: false, reason: "simulated HF does not improve" };
+  if (!ctx.emergency && hf - s.hf < config.minHfGain) return { ok: false, reason: `simulated HF gain ${(hf - s.hf).toFixed(4)} < ${config.minHfGain}: not worth a tx` };
   if (!ctx.emergency && hf > config.ruleTargetHf + 1e-9) return { ok: false, reason: `simulated HF ${hf.toFixed(3)} > ${config.ruleTargetHf}: oversized` };
   return { ok: true, hfAfter: hf };
 }

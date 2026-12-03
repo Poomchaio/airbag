@@ -29,7 +29,7 @@ function state(price: number, over: Partial<State> = {}): State {
     ...over,
   };
 }
-const ctx = { divergence: false, uniswapOk: true, nowMs: 1_000_000, lastActionMs: 0, emergency: false, watcherTrigger: true };
+const ctx = { divergence: false, uniswapOk: true, nowMs: 1_000_000, lastActionMs: 0, emergency: false };
 const p = (over: Partial<Proposal>): Proposal => ({
   action: "repay", asset: USDC, amount: "100", targetHealthFactor: 1.8, confidence: 0.8, reasoning: "x", signals: [], ...over,
 });
@@ -187,10 +187,8 @@ test("cap headroom: non-emergency proposals cannot spend the floor's reserve; em
   }
 });
 
-test("healthy HF: non-emergency action needs a deterministic watcher trigger; oversized actions rejected", () => {
-  const s = state(3000); // HF 1.6
-  assert.match(String((check(p({}), s, { ...ctx, watcherTrigger: false }) as { reason: string }).reason), /no watcher trigger/);
-  assert.equal(check(p({}), s, ctx).ok, true, "trigger active (e.g. sustained drop)");
+test("non-emergency: oversized and dust actions rejected, emergency exempt", () => {
+  assert.match(String((check(p({ amount: "10" }), state(2400), ctx) as { reason: string }).reason), /not worth a tx/);
   const big = state(3000, { capColl: { maxPerTx: 2, remaining: 6 } });
   const supply2 = p({ action: "supply_collateral", asset: WETH, amount: "2" }); // HF 1.6 -> 1.92
   assert.match(String((check(supply2, big, ctx) as { reason: string }).reason), /oversized/);

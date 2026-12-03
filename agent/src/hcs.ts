@@ -38,7 +38,8 @@ export function storeReasoning(record: unknown, dir = `${DATA_DIR}/reasoning`): 
 
 /**
  * JSON-encodes a message under MAX_HCS_BYTES. Never fails, so no decision is ever missing from the log:
- * reasoning is capped at 300 chars; then reasoning, detail, amount are trimmed and signals dropped until it fits;
+ * reasoning is capped at 300 chars; then reasoning and detail are trimmed, signals dropped, and amount removed
+ * (never shortened: a cut number would read as a different amount) until it fits;
  * as a last resort only {v, type, agent, ts, reasoningHash, tx, detail: "truncated"} is sent (the hash still
  * points at the full record).
  */
@@ -46,10 +47,11 @@ export function encodeMsg(msg: LogMsg): string {
   const m = { ...msg };
   const fits = () => Buffer.byteLength(JSON.stringify(m)) <= MAX_HCS_BYTES;
   if (m.reasoning) m.reasoning = m.reasoning.slice(0, 300);
-  for (const field of ["reasoning", "detail", "amount"] as const) {
+  for (const field of ["reasoning", "detail"] as const) {
     while (!fits() && m[field]) m[field] = m[field]!.slice(0, Math.floor(m[field]!.length * 0.8));
   }
   while (!fits() && m.signals?.length) m.signals = m.signals.slice(0, -1);
+  if (!fits()) delete m.amount;
   if (fits()) return JSON.stringify(m);
   const { v, type, agent, ts, reasoningHash, tx } = msg;
   return JSON.stringify({ v, type, agent: agent.slice(0, 100), ts, reasoningHash, tx: tx?.slice(0, 100), detail: "truncated" });

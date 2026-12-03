@@ -42,7 +42,7 @@ Full reasoning text stored locally (or on a free host) keyed by hash, so the HCS
 
 Built: `agent/data/reasoning/<sha256>.json` (gitignored) holds the full record (triggers, the exact planner context, provider, raw LLM output, parse error, proposal, verdict); `reasoningHash` = sha256 of that file's bytes. `pnpm --filter agent hcs:verify` re-checks every hash from the mirror node.
 
-Size: `reasoning` is cut to 300 chars, then `reasoning`, `detail`, `amount` are trimmed and `signals` dropped until the JSON is <= 1024 bytes. If it still does not fit, a minimal `{v, type, agent, ts, reasoningHash, tx, detail: "truncated"}` is sent. A message is never dropped and never chunked. Extra fields used: `signals` (planner signals) and `detail` (free text, below).
+Size: `reasoning` is cut to 300 chars, then `reasoning` and `detail` are trimmed, `signals` dropped, and `amount` removed whole (never shortened, a cut number would read as another amount) until the JSON is <= 1024 bytes. If it still does not fit, a minimal `{v, type, agent, ts, reasoningHash, tx, detail: "truncated"}` is sent. A message is never dropped and never chunked. Extra fields used: `signals` (planner signals) and `detail` (free text, below).
 
 What each type means (for the Watchdog, Day 3):
 
@@ -55,7 +55,7 @@ What each type means (for the Watchdog, Day 3):
 | `blocked` | Wallet refused: `eth_call` simulation reverted (nothing sent) or the tx reverted onchain | revert reason |
 | `alert` | `oracle_divergence` (on first flag), `uniswap_unavailable`, a send that failed after simulation (`send status unknown`: RPC hiccup, not a wallet refusal), or a sent tx without a receipt in 60s | the kind + numbers |
 
-Error text in `detail` is viem's short message only, with any URL replaced by `<rpc>`: the topic is public and RPC URLs can embed API keys. The full error goes to stdout.
+Error text in `detail` is the decoded revert name (e.g. `ExceedsDailyCap: ...`) plus viem's short message only, with any URL replaced by `<rpc>`: the topic is public and RPC URLs can embed API keys. The full error goes to stdout.
 
 `agent` is the Hedera account id on the `hcs` sink and the EVM signer address on the `file` sink.
 

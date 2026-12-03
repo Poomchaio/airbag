@@ -11,7 +11,7 @@ const s = {
   capColl: { maxPerTx: 1, remaining: 3 }, capDebt: { maxPerTx: 500, remaining: 2000 }, slippageBps: 100, paused: false,
   collAsset: "0x5FbDB2315678afecb367f032d93F642f64180aa3", debtAsset: USDC,
 } as State;
-const ctx = { divergence: false, uniswapOk: true, nowMs: 1e9, lastActionMs: 0, emergency: false, watcherTrigger: true };
+const ctx = { divergence: false, uniswapOk: true, nowMs: 1e9, lastActionMs: 0, emergency: false };
 const good = { action: "repay", asset: USDC, amount: "200", targetHealthFactor: 1.6, confidence: 0.8, reasoning: "trend", signals: ["price_trend"] };
 
 const malformed: [string, string][] = [

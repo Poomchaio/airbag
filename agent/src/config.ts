@@ -5,9 +5,10 @@ import { fileURLToPath } from "node:url";
 import type { Address, Hex } from "viem";
 
 const env = process.env;
+/** Positive number from env, else the default: a typo (TICK_SECONDS=abc or 0) must not become a hot loop. */
 const num = (name: string, def: number) => {
   const v = Number(env[name]);
-  return env[name] && Number.isFinite(v) && v >= 0 ? v : def; // a typo (TICK_SECONDS=abc) must not become a hot loop
+  return env[name] && Number.isFinite(v) && v > 0 ? v : def;
 };
 const https = (url: string) => {
   if (!url.startsWith("https://")) throw new Error(`LLM endpoint must be https: ${url}`); // API keys go in its header
@@ -25,7 +26,7 @@ export const config = {
 
   // Loop and safety knobs (F2). Thresholds are code, not prompt.
   tickSeconds: num("TICK_SECONDS", 15),
-  cooldownSeconds: num("ACTION_COOLDOWN_SECONDS", 60), // max 1 action per 60s per position
+  cooldownSeconds: Math.max(10, num("ACTION_COOLDOWN_SECONDS", 60)), // max 1 action per 60s per position; env can't go below 10s
   plannerIntervalSeconds: num("PLANNER_INTERVAL_SECONDS", 60), // planner runs on trigger, at most once per interval
   // After a decision without a tx (hold or rejected), re-plan only if a new trigger appears, HF worsens by
   // replanHfDropPct, or this many minutes pass.
@@ -39,6 +40,7 @@ export const config = {
   divergencePct: 3, // oracle vs Uniswap % move gap
   divergenceMinConfidence: 0.6,
   plannerCapShare: 0.5, // non-emergency actions may use at most this share of the remaining daily cap (headroom for the floor)
+  minHfGain: 0.005, // non-emergency actions must lift HF at least this much (stops ever-smaller actions as the cap halves)
 
   // Planner: "llm" (Groq -> Gemini -> rules), "rules" (no LLM), "off" (no planner, emergency floor only).
   planner: (env.PLANNER ?? "llm") as "llm" | "rules" | "off",

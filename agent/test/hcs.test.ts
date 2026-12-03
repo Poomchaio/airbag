@@ -16,6 +16,14 @@ test("messages stay under 1024 bytes even with huge reasoning / detail (incl. mu
   assert.equal(m.reasoningHash, big.reasoningHash, "hash never trimmed");
 });
 
+test("amount is never shortened: dropped whole when the message cannot fit otherwise", () => {
+  const out = JSON.parse(encodeMsg({ ...base, amount: "1".repeat(30) + "." + "2".repeat(18), signals: ["a"], detail: "d" }));
+  assert.equal(out.amount, "1".repeat(30) + "." + "2".repeat(18), "fits: kept intact");
+  const huge = JSON.parse(encodeMsg({ ...base, amount: "9".repeat(2000), signals: ["a"] }));
+  assert.equal(huge.amount, undefined);
+  assert.deepEqual(huge.signals, [], "signals go before amount");
+});
+
 test("reasoning is capped at 300 chars", () => {
   assert.equal(JSON.parse(encodeMsg({ ...base, reasoning: "r".repeat(400) })).reasoning.length, 300);
 });
