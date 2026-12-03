@@ -46,6 +46,7 @@ contract GuardrailWallet is Ownable, Pausable {
     mapping(address token => uint256) private _spent; // total spent on _spentDay
 
     error InvalidRoles();
+    error RenounceDisabled();
     error NotAgent();
     error NotOwnerOrWatchdog();
     error ZeroAmount();
@@ -226,6 +227,11 @@ contract GuardrailWallet is Ownable, Pausable {
     function transferOwnership(address newOwner) public override onlyOwner {
         if (newOwner == agent || newOwner == watchdog) revert InvalidRoles();
         super.transferOwnership(newOwner);
+    }
+
+    /// @notice Disabled: an ownerless wallet could never be unpaused or withdrawn from.
+    function renounceOwnership() public view override onlyOwner {
+        revert RenounceDisabled();
     }
 
     function pause() external {

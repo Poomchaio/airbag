@@ -295,6 +295,13 @@ contract GuardrailWalletTest is Base {
         }
     }
 
+    function test_RenounceOwnershipReverts() public {
+        vm.prank(owner);
+        vm.expectRevert(GuardrailWallet.RenounceDisabled.selector);
+        wallet.renounceOwnership();
+        assertEq(wallet.owner(), owner);
+    }
+
     function test_OwnerWithdrawsToAnyAddress() public {
         address cold = makeAddr("cold");
         vm.prank(owner);

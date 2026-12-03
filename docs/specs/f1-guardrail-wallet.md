@@ -51,6 +51,7 @@ function openPosition(address pool, address collateral, uint256 collateralAmount
 function ownerRepay(address pool, address asset, uint256 amount) external onlyOwner;              // exit path, no caps, works while paused
 function ownerWithdrawCollateral(address pool, address asset, uint256 amount) external onlyOwner; // into this wallet, then withdraw(); no caps, works while paused
 function transferOwnership(address newOwner) public onlyOwner; // reverts for the agent or watchdog address
+function renounceOwnership() public;  // always reverts: an ownerless wallet could never unpause or withdraw
 function pause() external;            // owner or watchdog
 function unpause() external onlyOwner;
 
