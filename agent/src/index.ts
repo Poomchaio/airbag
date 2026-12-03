@@ -7,7 +7,7 @@
 //   PLAN_ONCE=1 pnpm --filter agent dev     # one forced planner decision, logged, no tx sent, then exit
 import { readFileSync } from "node:fs";
 import { connect } from "./chain.ts";
-import { config } from "./config.ts";
+import { config, DATA_DIR } from "./config.ts";
 import { makeLogger, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
 import { check, maxAmount, rescue, type State } from "./safety.ts";
@@ -15,6 +15,12 @@ import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
 const round = (x: number, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) : x);
+/** Error text safe for the public HCS log: viem's short message only, URLs (may embed RPC keys) redacted. */
+const safeErr = (e: unknown) => {
+  console.error(e); // full error to stdout only
+  const err = e as { shortMessage?: string; name?: string };
+  return String(err?.shortMessage ?? err?.name ?? "error").replace(/https?:\/\/\S+/g, "<rpc>").slice(0, 300);
+};
 
 const chain = await connect();
 const sink = config.hcsSink ?? (chain.chainId === 31337 ? "file" : "hcs");
@@ -22,12 +28,22 @@ const log = makeLogger({ agent: sink === "hcs" ? config.hederaAccountId! : chain
 console.log(`airbag agent: chain ${chain.chainId}, wallet ${chain.dep.wallet}, signer ${chain.agentAddress}, planner ${config.planner}, log sink ${sink}${sink === "hcs" ? ` topic ${config.hcsTopicId}` : ""}`);
 
 const history: { t: number; price: number; hf: number }[] = [];
-let base: { oracle: number; uni: number } | undefined; // cross-check baseline, captured at start
-let lastActionMs = 0;
-let lastPlanMs = 0;
+let base: { oracle: number; uni: number; t: number } | undefined; // cross-check baseline
+let lastActionMs = lastLoggedActionMs(); // the cooldown survives a restart
 let lastEmergencyHoldMs = 0;
+let lastPlan = { ms: 0, hf: Infinity, triggers: new Set<string>(), replanSoon: true };
 let divergenceFlagged = false;
 let uniswapDown = false;
+
+function lastLoggedActionMs(): number {
+  try {
+    const line = readFileSync(`${DATA_DIR}/hcs-local.jsonl`, "utf8").trim().split("\n").reverse().find((l) => l.includes('"type":"action"'));
+    const ms = line ? Date.parse(JSON.parse(line).ts) : 0;
+    return Number.isFinite(ms) && ms <= Date.now() ? ms : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function market(nowMs: number, price: number) {
   const since = (ms: number) => history.find((h) => h.t >= nowMs - ms) ?? history[0];
@@ -57,40 +73,66 @@ function readNews(): string[] {
   }
 }
 
-async function decide(kind: "emergency" | "planner", triggers: string[], s: State, div: boolean, context: object) {
-  const nowMs = Date.now();
-  log("trigger", { hf: round(s.hf), detail: `${kind}: ${triggers.join(", ")}` });
+type Snap = { s: State; div: boolean; uniOk: boolean; uni?: number; triggers: string[]; context: object };
+type Meta = { source: string; attempts?: string[]; raw?: string; error?: string };
+
+function emergencyProposal(s: State, div: boolean, uniOk: boolean): Proposal | null {
+  // Deterministic, no LLM: one capped repay / supply (deleverage only with a fresh, agreeing Uniswap read) toward HF 1.3.
+  const r = rescue(s, config.emergencyTargetHf, uniOk && !div);
+  if (!r) return null;
+  return {
+    action: r.action,
+    asset: r.action === "repay" ? s.debtAsset : s.collAsset,
+    amount: String(r.amount),
+    targetHealthFactor: config.emergencyTargetHf,
+    confidence: 1,
+    reasoning: `emergency floor: HF ${s.hf.toFixed(3)} < ${config.emergencyHf}; ${r.action} ${r.amount} -> simulated HF ${r.hfAfter.toFixed(3)}`,
+    signals: div ? ["emergency_floor", "oracle_divergence"] : ["emergency_floor"],
+  };
+}
+
+async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> {
+  let { s, div } = snap;
+  log("trigger", { hf: round(s.hf), detail: `${kind}: ${snap.triggers.join(", ")}` });
 
   let proposal: Proposal;
-  let meta: object;
+  let meta: Meta;
+  let superseded = false;
+  let stale = false; // fresh state read after planning failed: never act on the old snapshot
   if (kind === "emergency") {
-    // Deterministic, no LLM: one capped repay / supply (deleverage only without divergence) toward HF 1.3.
-    const r = rescue(s, config.emergencyTargetHf, !div);
-    proposal = r
-      ? {
-          action: r.action,
-          asset: r.action === "repay" ? s.debtAsset : s.collAsset,
-          amount: String(r.amount),
-          targetHealthFactor: config.emergencyTargetHf,
-          confidence: 1,
-          reasoning: `emergency floor: HF ${s.hf.toFixed(3)} < ${config.emergencyHf}; ${r.action} ${r.amount} -> simulated HF ${r.hfAfter.toFixed(3)}`,
-          signals: div ? ["emergency_floor", "oracle_divergence"] : ["emergency_floor"],
-        }
-      : hold(`emergency floor: HF ${s.hf.toFixed(3)} but no capped action improves HF`, ["emergency_floor"]);
+    proposal = emergencyProposal(s, div, snap.uniOk) ?? hold(`emergency floor: HF ${s.hf.toFixed(3)} but no capped action improves HF`, ["emergency_floor"]);
     meta = { source: "emergency_floor" };
-    if (!r) lastEmergencyHoldMs = nowMs;
+    if (proposal.action === "hold") lastEmergencyHoldMs = Date.now();
   } else {
-    lastPlanMs = nowMs;
-    const r = await plan(s, context, readNews(), div);
+    const r = await plan(s, snap.context, readNews(), div, snap.uniOk);
     proposal = r.proposal;
     meta = { source: r.source, attempts: r.attempts, raw: r.raw, error: r.error };
+    // The planner can take up to 2 x 20s: check against fresh state, and let the floor take over if HF fell below it.
+    const fresh = await chain.readState().catch((e: unknown) => (safeErr(e), undefined));
+    if (fresh) {
+      s = fresh;
+      if (snap.uni && base) div = divergence(s.priceColl, base.oracle, snap.uni, base.uni).flagged;
+      superseded = s.hf < config.emergencyHf;
+    } else stale = true;
+    lastPlan = { ms: Date.now(), hf: s.hf, triggers: new Set(snap.triggers), replanSoon: proposal.action !== "hold" };
   }
 
-  const verdict = check(proposal, s, { divergence: div, nowMs, lastActionMs });
-  const reasoningHash = storeReasoning({ ts: new Date(nowMs).toISOString(), kind, triggers, context, ...meta, proposal, verdict });
-  const src = (meta as { source: string }).source;
+  const nowMs = Date.now();
+  const verdict = stale
+    ? { ok: false as const, reason: "fresh state unavailable after planning" }
+    : superseded
+    ? { ok: false as const, reason: `superseded: fresh HF ${s.hf.toFixed(3)} < ${config.emergencyHf}, emergency floor takes over` }
+    : check(proposal, s, {
+        divergence: div,
+        uniswapOk: snap.uniOk,
+        nowMs,
+        lastActionMs,
+        emergency: kind === "emergency",
+        watcherTrigger: snap.triggers.some((t) => t !== "manual"),
+      });
+  const reasoningHash = storeReasoning({ ts: new Date(nowMs).toISOString(), kind, triggers: snap.triggers, context: snap.context, ...meta, proposal, verdict });
   log("proposal", {
-    hf: round(s.hf),
+    hf: round(snap.s.hf),
     action: proposal.action,
     amount: proposal.amount,
     asset: proposal.asset || undefined,
@@ -98,57 +140,59 @@ async function decide(kind: "emergency" | "planner", triggers: string[], s: Stat
     signals: proposal.signals,
     reasoningHash,
     reasoning: proposal.reasoning,
-    detail: (meta as { error?: string }).error ? `${src} invalid_output` : src,
+    detail: meta.error ? `${meta.source} invalid_output` : meta.source,
   });
   log("verdict", {
+    hf: round(s.hf),
     action: proposal.action,
     reasoningHash,
     detail: verdict.ok ? `approved${verdict.hfAfter ? `, simulated HF ${verdict.hfAfter.toFixed(3)}` : ""}` : `rejected: ${verdict.reason}`,
   });
+  if (superseded && !PLAN_ONCE) return decide("emergency", { ...snap, s, div, triggers: [`hf<${config.emergencyHf}`, ...snap.triggers] });
   if (!verdict.ok || proposal.action === "hold" || PLAN_ONCE) return;
 
   lastActionMs = nowMs;
+  const fields = { action: proposal.action, amount: proposal.amount, asset: proposal.asset, reasoningHash };
   let sent: Awaited<ReturnType<typeof chain.execute>>;
   try {
     sent = await chain.execute(proposal.action, proposal.amount);
   } catch (e) {
-    // Simulation revert = the Guardrail Wallet (or pool) refused it. Nothing was sent.
-    const msg = (e as { shortMessage?: string }).shortMessage ?? (e as Error).message;
-    return log("blocked", { action: proposal.action, amount: proposal.amount, asset: proposal.asset, reasoningHash, detail: msg.slice(0, 300) });
+    return log("blocked", { ...fields, detail: `simulation reverted, nothing sent: ${safeErr(e)}` }); // the wallet / pool refused it
   }
+  if (sent.status === "send_failed") return log("alert", { ...fields, detail: `send status unknown: ${safeErr(sent.error)}` });
   const hf = await chain.readState().then((a) => round(a.hf), () => undefined);
-  const fields = { hf, action: proposal.action, amount: proposal.amount, asset: proposal.asset, reasoningHash, tx: sent.hash };
-  if (sent.status === "success") log("action", fields);
-  else if (sent.status === "reverted") log("blocked", { ...fields, detail: "reverted onchain" });
-  else log("alert", { ...fields, detail: "tx sent, receipt not confirmed within 60s" });
+  if (sent.status === "success") log("action", { ...fields, hf, tx: sent.hash });
+  else if (sent.status === "reverted") log("blocked", { ...fields, hf, tx: sent.hash, detail: "reverted onchain" });
+  else log("alert", { ...fields, hf, tx: sent.hash, detail: "tx sent, receipt not confirmed within 60s" });
 }
 
 async function tick() {
   const nowMs = Date.now();
-  const s = await chain.readState();
+  // UNISWAP INTEGRATION: oracle cross-check, read in parallel with the chain (short timeout). A failed read marks
+  // Uniswap unavailable (deleverage then fails closed) and never stops the loop.
+  const [s, uniRead] = await Promise.all([chain.readState(), uniswapPrice().then((v) => v, (e: unknown) => e)]);
+  const uni = typeof uniRead === "number" ? uniRead : undefined;
+  if (uni === undefined && !uniswapDown) log("alert", { detail: `uniswap_unavailable: ${safeErr(uniRead)}` });
+  if (uni !== undefined && uniswapDown) console.log("[uniswap] available again");
+  uniswapDown = uni === undefined;
+
   history.push({ t: nowMs, price: s.priceColl, hf: s.hf });
   while (history.length && history[0].t < nowMs - 86_400_000) history.shift();
 
-  // UNISWAP INTEGRATION: oracle cross-check. A failed read marks Uniswap unavailable and never stops the loop.
-  let uni: number | undefined;
-  try {
-    uni = await uniswapPrice();
-    if (uniswapDown) console.log("[uniswap] available again");
-    uniswapDown = false;
-  } catch (e) {
-    if (!uniswapDown) log("alert", { detail: `uniswap_unavailable: ${(e as Error).message.slice(0, 120)}` });
-    uniswapDown = true;
-  }
-  if (uni && !base) base = { oracle: s.priceColl, uni };
-  const cross = uni && base ? divergence(s.priceColl, base.oracle, uni, base.uni) : undefined;
+  if (uni !== undefined && !base) base = { oracle: s.priceColl, uni, t: nowMs };
+  const cross = uni !== undefined && base ? divergence(s.priceColl, base.oracle, uni, base.uni) : undefined;
   const div = cross?.flagged ?? false;
   if (div && !divergenceFlagged) {
     log("alert", { hf: round(s.hf), detail: `oracle_divergence: oracle ${cross!.oracleMovePct.toFixed(1)}% vs uniswap ${cross!.uniMovePct.toFixed(1)}% since baseline (gap ${cross!.gapPct.toFixed(1)}%)` });
   }
   divergenceFlagged = div;
+  // Real ETH drifts; refresh the baseline while the sources agree, so drift never becomes a permanent divergence.
+  // ponytail: an oracle that lags the market by < 3% per rebase window is not caught. Upgrade: compare short windows.
+  if (uni !== undefined && base && !div && nowMs - base.t >= config.uniswap.rebaseMinutes * 60_000) base = { oracle: s.priceColl, uni, t: nowMs };
 
   const m = market(nowMs, s.priceColl);
-  const hfHigh15m = Math.max(...history.filter((h) => h.t >= nowMs - 900_000).map((h) => h.hf));
+  const recentHfs = history.filter((h) => h.t >= nowMs - 900_000 && Number.isFinite(h.hf)).map((h) => h.hf); // no-debt HF is Infinity
+  const hfHigh15m = recentHfs.length ? Math.max(...recentHfs) : s.hf;
   const triggers: string[] = [];
   if (s.hf < config.triggerHf) triggers.push(`hf<${config.triggerHf}`);
   if (s.hf < hfHigh15m * (1 - config.hfDropTriggerPct / 100)) triggers.push("hf_drop>10%/15m");
@@ -158,14 +202,16 @@ async function tick() {
   console.log(`tick hf=${round(s.hf, 3)} price=${round(s.priceColl, 2)} uni=${uni ? round(uni, 2) : "n/a"} gap=${cross ? round(cross.gapPct, 2) + "%" : "n/a"} triggers=[${triggers.join(",")}]`);
 
   if (s.paused) return console.log("wallet paused: agent idle");
+  const uniOk = uni !== undefined;
   const context = {
     position: { healthFactor: round(s.hf), collateralUsd: round(s.collateralUsd, 2), debtUsd: round(s.debtUsd, 2), liquidationThreshold: s.liqThreshold },
     assets: { collateral: { symbol: "mWETH", address: s.collAsset, priceUsd: s.priceColl }, debt: { symbol: "mUSDC", address: s.debtAsset, priceUsd: s.priceDebt } },
     wallet: { idleCollateral: s.idleColl, idleDebt: s.idleDebt },
     limits: {
-      repay: { maxAmount: round(maxAmount(s, "repay"), 6) },
-      supply_collateral: { maxAmount: round(maxAmount(s, "supply_collateral"), 6) },
-      swap_to_stable: { maxAmount: round(maxAmount(s, "swap_to_stable"), 6), allowed: !div },
+      repay: { maxAmount: round(maxAmount(s, "repay", config.plannerCapShare), 6) },
+      supply_collateral: { maxAmount: round(maxAmount(s, "supply_collateral", config.plannerCapShare), 6) },
+      swap_to_stable: { maxAmount: round(maxAmount(s, "swap_to_stable", config.plannerCapShare), 6), allowed: uniOk && !div },
+      maxHealthFactorAfter: config.ruleTargetHf,
       secondsUntilNextAction: Math.max(0, Math.ceil((lastActionMs + config.cooldownSeconds * 1000 - nowMs) / 1000)),
     },
     market: { ...m, spike: undefined },
@@ -174,24 +220,35 @@ async function tick() {
       : "unavailable",
     triggers,
   };
+  const snap: Snap = { s, div, uniOk, uni, triggers, context };
 
   const cooled = nowMs - lastActionMs >= config.cooldownSeconds * 1000;
   if (s.hf < config.emergencyHf && cooled && nowMs - lastEmergencyHoldMs >= config.plannerIntervalSeconds * 1000) {
-    return decide("emergency", [`hf<${config.emergencyHf}`, ...triggers], s, div, context);
+    return decide("emergency", { ...snap, triggers: [`hf<${config.emergencyHf}`, ...triggers] });
   }
-  if (config.planner !== "off" && triggers.length && cooled && nowMs - lastPlanMs >= config.plannerIntervalSeconds * 1000) {
-    return decide("planner", triggers, s, div, context);
+  // Planner quota: after a hold, re-plan only on a new trigger, a material HF drop, or after replanMinutes.
+  const replan =
+    lastPlan.replanSoon ||
+    triggers.some((t) => !lastPlan.triggers.has(t)) ||
+    s.hf < lastPlan.hf * (1 - config.replanHfDropPct / 100) ||
+    nowMs - lastPlan.ms >= config.replanMinutes * 60_000;
+  if (config.planner !== "off" && triggers.length && cooled && nowMs - lastPlan.ms >= config.plannerIntervalSeconds * 1000 && replan) {
+    return decide("planner", snap);
   }
 }
 
 let stopping = false;
-process.on("SIGINT", () => (stopping = true));
-process.on("SIGTERM", () => (stopping = true));
+const stop = () => {
+  if (stopping) process.exit(130); // second Ctrl-C: exit now
+  stopping = true;
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
 while (!stopping) {
   try {
     await tick();
   } catch (e) {
-    console.error("[tick] error:", (e as Error).message); // RPC hiccup: keep watching
+    console.error("[tick] error:", e); // RPC hiccup: keep watching
   }
   if (PLAN_ONCE) break;
   for (let i = 0; i < config.tickSeconds * 10 && !stopping; i++) await new Promise((r) => setTimeout(r, 100));

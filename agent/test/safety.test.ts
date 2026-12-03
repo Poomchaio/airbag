@@ -29,7 +29,7 @@ function state(price: number, over: Partial<State> = {}): State {
     ...over,
   };
 }
-const ctx = { divergence: false, nowMs: 1_000_000, lastActionMs: 0 };
+const ctx = { divergence: false, uniswapOk: true, nowMs: 1_000_000, lastActionMs: 0, emergency: false, watcherTrigger: true };
 const p = (over: Partial<Proposal>): Proposal => ({
   action: "repay", asset: USDC, amount: "100", targetHealthFactor: 1.8, confidence: 0.8, reasoning: "x", signals: [], ...over,
 });
@@ -58,8 +58,8 @@ test("rescue prefers the cheapest action that reaches the target", () => {
 });
 
 test("rule plan holds above HF 1.5 and acts below", () => {
-  assert.equal(rulePlan(state(3000), false).action, "hold");
-  assert.notEqual(rulePlan(state(2400), false).action, "hold");
+  assert.equal(rulePlan(state(3000), false, true).action, "hold");
+  assert.notEqual(rulePlan(state(2400), false, true).action, "hold");
 });
 
 test("check: caps, asset, cooldown, pause, HF must improve", () => {
@@ -84,7 +84,7 @@ test("check: oracle divergence blocks swap and requires acknowledgement", () => 
   assert.equal(check(p({}), s, d).ok, false, "must list oracle_divergence");
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.5 }), s, d).ok, false, "needs confidence >= 0.6");
   assert.equal(check(p({ signals: ["oracle_divergence"] }), s, d).ok, true);
-  assert.equal(check(rulePlan(s, true), s, d).ok, true, "rule plan acknowledges divergence itself");
+  assert.equal(check(rulePlan(s, true, true), s, d).ok, true, "rule plan acknowledges divergence itself");
 });
 
 // Emergency floor (index.ts builds this exact proposal from rescue(); no planner / LLM involved).
@@ -102,7 +102,7 @@ test("emergency floor: every HF < 1.1 state yields a capped rescue that passes c
       assert.ok(e, `price ${price} div ${div}: no rescue`);
       if (div) assert.notEqual(e.action, "swap_to_stable", "no deleverage under divergence");
       assert.ok(Number(e.amount) <= maxAmount(s, e.action as "repay") + 1e-12, "within caps");
-      const v = check(e, s, { ...ctx, divergence: div });
+      const v = check(e, s, { ...ctx, divergence: div, emergency: true });
       assert.ok(v.ok && v.hfAfter! > s.hf, `price ${price} div ${div}: ${JSON.stringify(v)}`);
     }
   }
@@ -116,7 +116,7 @@ test("emergency floor holds (no tx) when caps and idle funds are exhausted", () 
 test("cooldown: 60s boundary, applies to emergency proposals too", () => {
   const s = state(1800);
   const e = emergency(s, false)!;
-  const at = (ago: number) => check(e, s, { ...ctx, lastActionMs: ctx.nowMs - ago });
+  const at = (ago: number) => check(e, s, { ...ctx, emergency: true, lastActionMs: ctx.nowMs - ago });
   assert.match(String((at(59_999) as { reason: string }).reason), /cooldown/);
   assert.equal(at(60_000).ok, true);
   assert.equal(at(0).ok, false, "same tick");
@@ -129,13 +129,15 @@ test("caps: amount bounded by min(maxPerTx, remaining daily cap, idle, debt / co
   assert.equal(ok({ amount: "500.000001" }), false);
   // repay: daily remaining below maxPerTx
   assert.equal(ok({ amount: "300" }, { capDebt: { maxPerTx: 500, remaining: 200 } }), false);
-  assert.equal(ok({ amount: "200" }, { capDebt: { maxPerTx: 500, remaining: 200 } }), true);
+  assert.equal(ok({ amount: "101" }, { capDebt: { maxPerTx: 500, remaining: 200 } }), false, "non-emergency: 50% of remaining");
+  assert.equal(ok({ amount: "100" }, { capDebt: { maxPerTx: 500, remaining: 200 } }), true);
   assert.equal(ok({ amount: "1" }, { capDebt: { maxPerTx: 500, remaining: 0 } }), false, "daily cap spent");
   // supply: maxPerTx 1 mWETH, idle 2
   assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "1" }), true);
   assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "1.000001" }), false);
   assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "0.5" }, { idleColl: 0.4 }), false, "idle collateral");
   assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "0.5" }, { capColl: { maxPerTx: 1, remaining: 0.4 } }), false);
+  assert.equal(ok({ action: "supply_collateral", asset: WETH, amount: "0.3" }, { capColl: { maxPerTx: 1, remaining: 0.4 } }), false, "non-emergency: 50% of 0.4");
   // deleverage shares the collateral cap
   assert.equal(ok({ action: "swap_to_stable", asset: WETH, amount: "1.5" }, { hf: 1.4 }), false);
 });
@@ -163,4 +165,34 @@ test("divergence: swap refused even with acknowledgement and full confidence; re
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.6 }), s, d).ok, true, "0.6 boundary passes");
   assert.equal(check(p({ signals: ["ORACLE_DIVERGENCE"], confidence: 1 }), s, d).ok, false, "exact signal only");
   assert.equal(check(p({ signals: ["oracle_divergence"], confidence: 0.59 }), s, d).ok, false);
+});
+
+test("uniswap unavailable: swap_to_stable fails closed, repay / supply still allowed", () => {
+  const s = state(2700);
+  const noUni = { ...ctx, uniswapOk: false };
+  assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5" }), s, noUni).ok, false);
+  assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5" }), s, { ...noUni, emergency: true }).ok, false);
+  assert.equal(check(p({}), s, noUni).ok, true);
+  assert.notEqual(rulePlan(state(2400, { idleDebt: 0, idleColl: 0 }), false, false).action, "swap_to_stable");
+});
+
+test("cap headroom: non-emergency proposals cannot spend the floor's reserve; emergency can", () => {
+  const s = state(1800, { capDebt: { maxPerTx: 500, remaining: 400 } });
+  assert.equal(check(p({ amount: "300" }), s, ctx).ok, false);
+  assert.equal(check(p({ amount: "300" }), s, { ...ctx, emergency: true }).ok, true);
+  assert.ok(rescue(s, 1.8, true, 0.5)!.amount <= maxAmount(s, rescue(s, 1.8, true, 0.5)!.action, 0.5));
+  for (const price of [1800, 2400, 2700]) {
+    const r = rulePlan(state(price), false, true);
+    if (r.action !== "hold") assert.equal(check(r, state(price), ctx).ok, true, `rule plan passes at ${price}`);
+  }
+});
+
+test("healthy HF: non-emergency action needs a deterministic watcher trigger; oversized actions rejected", () => {
+  const s = state(3000); // HF 1.6
+  assert.match(String((check(p({}), s, { ...ctx, watcherTrigger: false }) as { reason: string }).reason), /no watcher trigger/);
+  assert.equal(check(p({}), s, ctx).ok, true, "trigger active (e.g. sustained drop)");
+  const big = state(3000, { capColl: { maxPerTx: 2, remaining: 6 } });
+  const supply2 = p({ action: "supply_collateral", asset: WETH, amount: "2" }); // HF 1.6 -> 1.92
+  assert.match(String((check(supply2, big, ctx) as { reason: string }).reason), /oversized/);
+  assert.equal(check(supply2, big, { ...ctx, emergency: true }).ok, true);
 });

@@ -5,7 +5,14 @@ import { fileURLToPath } from "node:url";
 import type { Address, Hex } from "viem";
 
 const env = process.env;
-const num = (name: string, def: number) => (env[name] ? Number(env[name]) : def);
+const num = (name: string, def: number) => {
+  const v = Number(env[name]);
+  return env[name] && Number.isFinite(v) && v >= 0 ? v : def; // a typo (TICK_SECONDS=abc) must not become a hot loop
+};
+const https = (url: string) => {
+  if (!url.startsWith("https://")) throw new Error(`LLM endpoint must be https: ${url}`); // API keys go in its header
+  return url;
+};
 
 export const AGENT_DIR = fileURLToPath(new URL("..", import.meta.url));
 export const DATA_DIR = env.DATA_DIR ?? `${AGENT_DIR}data`;
@@ -20,6 +27,9 @@ export const config = {
   tickSeconds: num("TICK_SECONDS", 15),
   cooldownSeconds: num("ACTION_COOLDOWN_SECONDS", 60), // max 1 action per 60s per position
   plannerIntervalSeconds: num("PLANNER_INTERVAL_SECONDS", 60), // planner runs on trigger, at most once per interval
+  // After a hold, re-plan only if a new trigger appears, HF worsens by replanHfDropPct, or this many minutes pass.
+  replanMinutes: num("PLANNER_REPLAN_MINUTES", 10),
+  replanHfDropPct: 3,
   triggerHf: 1.5,
   emergencyHf: 1.1,
   emergencyTargetHf: 1.3,
@@ -27,6 +37,7 @@ export const config = {
   hfDropTriggerPct: 10, // HF dropped >10% vs the 15 min high
   divergencePct: 3, // oracle vs Uniswap % move gap
   divergenceMinConfidence: 0.6,
+  plannerCapShare: 0.5, // non-emergency actions may use at most this share of the remaining daily cap (headroom for the floor)
 
   // Planner: "llm" (Groq -> Gemini -> rules), "rules" (no LLM), "off" (no planner, emergency floor only).
   planner: (env.PLANNER ?? "llm") as "llm" | "rules" | "off",
@@ -34,7 +45,7 @@ export const config = {
   llmProviders: [
     {
       name: "groq",
-      url: env.GROQ_URL ?? "https://api.groq.com/openai/v1/chat/completions",
+      url: https(env.GROQ_URL ?? "https://api.groq.com/openai/v1/chat/completions"),
       model: env.GROQ_MODEL ?? "openai/gpt-oss-120b",
       key: env.GROQ_API_KEY,
       extra: { reasoning_effort: "low" },
@@ -42,7 +53,7 @@ export const config = {
     {
       name: "gemini",
       // Gemini's OpenAI-compatible endpoint, so one adapter serves both providers.
-      url: env.GEMINI_URL ?? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+      url: https(env.GEMINI_URL ?? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
       model: env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
       key: env.GEMINI_API_KEY,
       extra: {},
@@ -54,6 +65,8 @@ export const config = {
     rpcUrl: env.UNISWAP_RPC_URL ?? "https://ethereum-rpc.publicnode.com",
     pool: (env.UNISWAP_POOL ?? "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640") as Address,
     assetIsToken1: (env.UNISWAP_ASSET_TOKEN ?? "1") === "1", // WETH is token1 in that pool
+    timeoutMs: num("UNISWAP_TIMEOUT_MS", 4_000), // read runs in parallel with the chain read, never stalls a tick long
+    rebaseMinutes: num("UNISWAP_REBASE_MINUTES", 60), // refresh the baseline this often while not diverged
   },
 
   // HCS decision log (F4). Sink "hcs" = Hedera testnet topic, "file" = data/hcs-local.jsonl.

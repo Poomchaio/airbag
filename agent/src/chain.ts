@@ -87,15 +87,18 @@ export async function connect() {
     };
   }
 
-  /** Simulates (eth_call) then sends the wallet action. Throws only before sending (simulation revert). */
+  /**
+   * Simulates (eth_call) then sends the wallet action. Throws only when the simulation reverts (nothing sent).
+   * A failed send returns status "send_failed": the RPC may or may not have accepted it.
+   */
   async function execute(action: "repay" | "supply_collateral" | "swap_to_stable", amount: string) {
-    let hash: Hex;
+    let send: () => Promise<Hex>;
     if (action === "repay") {
       const { request } = await pub.simulateContract({ ...w, account, functionName: "repay", args: [dep.pool, dep.mUSDC, parseUnits(amount, debtDec)] });
-      hash = await walletClient.writeContract(request);
+      send = () => walletClient.writeContract(request);
     } else if (action === "supply_collateral") {
       const { request } = await pub.simulateContract({ ...w, account, functionName: "supplyCollateral", args: [dep.pool, dep.mWETH, parseUnits(amount, collDec)] });
-      hash = await walletClient.writeContract(request);
+      send = () => walletClient.writeContract(request);
     } else {
       const collAmount = parseUnits(amount, collDec);
       // minOut = the wallet's own oracle floor, so the call clears MinOutTooLow by construction.
@@ -106,7 +109,13 @@ export async function connect() {
         functionName: "deleverage",
         args: [dep.pool, dep.swap, dep.mWETH, dep.mUSDC, collAmount, minOut],
       });
-      hash = await walletClient.writeContract(request);
+      send = () => walletClient.writeContract(request);
+    }
+    let hash: Hex;
+    try {
+      hash = await send();
+    } catch (error) {
+      return { hash: undefined, status: "send_failed" as const, error };
     }
     // A receipt timeout after the send is "unknown", never "reverted": the tx may still land.
     const receipt = await pub.waitForTransactionReceipt({ hash, timeout: 60_000 }).catch(() => null);

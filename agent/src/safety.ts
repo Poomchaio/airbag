@@ -44,11 +44,14 @@ export function simulate(s: State, action: RescueAction, amount: number): { hf: 
   };
 }
 
-/** Largest amount the wallet will accept for this action right now (caps, idle funds, debt, collateral). */
-export function maxAmount(s: State, action: RescueAction): number {
-  if (action === "repay") return Math.min(s.capDebt.maxPerTx, s.capDebt.remaining, s.idleDebt, s.debtUsd / s.priceDebt);
-  if (action === "supply_collateral") return Math.min(s.capColl.maxPerTx, s.capColl.remaining, s.idleColl);
-  return Math.min(s.capColl.maxPerTx, s.capColl.remaining, s.collateralUsd / s.priceColl);
+/**
+ * Largest amount the wallet will accept for this action right now (caps, idle funds, debt, collateral).
+ * capShare < 1 keeps part of the remaining daily cap in reserve (non-emergency actions).
+ */
+export function maxAmount(s: State, action: RescueAction, capShare = 1): number {
+  if (action === "repay") return Math.min(s.capDebt.maxPerTx, s.capDebt.remaining * capShare, s.idleDebt, s.debtUsd / s.priceDebt);
+  if (action === "supply_collateral") return Math.min(s.capColl.maxPerTx, s.capColl.remaining * capShare, s.idleColl);
+  return Math.min(s.capColl.maxPerTx, s.capColl.remaining * capShare, s.collateralUsd / s.priceColl);
 }
 
 /** Amount that would bring HF to `target` with this action alone (uncapped, >= 0). */
@@ -68,11 +71,11 @@ const floor6 = (x: number) => Math.floor(x * 1e6) / 1e6;
  * Deterministic one-tx rescue toward `target`: the first action in cost order (repay, supply, deleverage) that
  * reaches the target within caps; otherwise the one that lifts HF the most. Null if nothing improves HF.
  */
-export function rescue(s: State, target: number, allowSwap: boolean): { action: RescueAction; amount: number; hfAfter: number } | null {
+export function rescue(s: State, target: number, allowSwap: boolean, capShare = 1): { action: RescueAction; amount: number; hfAfter: number } | null {
   let best: { action: RescueAction; amount: number; hfAfter: number } | null = null;
   for (const action of RESCUES) {
     if (action === "swap_to_stable" && !allowSwap) continue;
-    const amount = floor6(Math.min(amountForTarget(s, action, target), maxAmount(s, action)));
+    const amount = floor6(Math.min(amountForTarget(s, action, target), maxAmount(s, action, capShare)));
     if (amount <= 0) continue;
     const { hf, hfMid } = simulate(s, action, amount);
     if (hf <= s.hf || hfMid < 1.01) continue;
@@ -82,7 +85,14 @@ export function rescue(s: State, target: number, allowSwap: boolean): { action: 
   return best;
 }
 
-export type Ctx = { divergence: boolean; nowMs: number; lastActionMs: number };
+export type Ctx = {
+  divergence: boolean;
+  uniswapOk: boolean; // this tick's Uniswap cross-check read succeeded
+  nowMs: number;
+  lastActionMs: number;
+  emergency: boolean; // proposal comes from the deterministic emergency floor
+  watcherTrigger: boolean; // a deterministic Market Watcher trigger is active (never derived from LLM signals)
+};
 export type Verdict = { ok: true; hfAfter?: number } | { ok: false; reason: string };
 
 /** The gate every proposal (LLM, rules or emergency) passes before a tx is sent. */
@@ -95,10 +105,18 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
   const expected = p.action === "repay" ? s.debtAsset : s.collAsset;
   if (p.asset.toLowerCase() !== expected.toLowerCase()) return { ok: false, reason: `asset ${p.asset} not valid for ${p.action}` };
 
+  // Non-emergency actions need a real watcher trigger once HF is healthy, so an injected or overeager planner
+  // cannot spend the caps before the crash.
+  if (!ctx.emergency && s.hf >= config.triggerHf && !ctx.watcherTrigger) {
+    return { ok: false, reason: `HF ${s.hf.toFixed(3)} >= ${config.triggerHf} and no watcher trigger` };
+  }
+
   const amount = Number(p.amount);
   if (!(amount > 0) || !Number.isFinite(amount)) return { ok: false, reason: "amount must be > 0" };
-  const max = maxAmount(s, p.action);
-  if (amount > max + 1e-9) return { ok: false, reason: `amount ${p.amount} > allowed ${floor6(max)} (caps / idle funds)` };
+  const max = maxAmount(s, p.action, ctx.emergency ? 1 : config.plannerCapShare);
+  if (amount > max + 1e-9) {
+    return { ok: false, reason: `amount ${p.amount} > allowed ${floor6(max)} (caps / idle funds${ctx.emergency ? "" : `, ${config.plannerCapShare * 100}% of remaining daily cap`})` };
+  }
 
   if (ctx.divergence) {
     // P11: the oracle disagrees with Uniswap. Never sell collateral at a price only one source shows, and any
@@ -108,9 +126,12 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
       return { ok: false, reason: `oracle_divergence: proposal must list it in signals with confidence >= ${config.divergenceMinConfidence}` };
     }
   }
+  // Fail closed: selling collateral needs a fresh Uniswap read that agrees with the oracle.
+  if (p.action === "swap_to_stable" && !ctx.uniswapOk) return { ok: false, reason: "swap_to_stable needs a fresh Uniswap cross-check (unavailable)" };
 
   const { hf, hfMid } = simulate(s, p.action, amount);
   if (p.action === "swap_to_stable" && hfMid < 1.01) return { ok: false, reason: `deleverage withdraw leg would take HF to ${hfMid.toFixed(3)}; use repay / supply` };
   if (!(hf > s.hf)) return { ok: false, reason: "simulated HF does not improve" };
+  if (!ctx.emergency && hf > config.ruleTargetHf + 1e-9) return { ok: false, reason: `simulated HF ${hf.toFixed(3)} > ${config.ruleTargetHf}: oversized` };
   return { ok: true, hfAfter: hf };
 }

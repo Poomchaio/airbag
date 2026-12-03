@@ -10,7 +10,7 @@ const poolAbi = parseAbi([
 ]);
 const erc20Abi = parseAbi(["function decimals() view returns (uint8)"]);
 
-const client = createPublicClient({ transport: http(config.uniswap.rpcUrl, { timeout: 8_000, retryCount: 1 }) });
+const client = createPublicClient({ transport: http(config.uniswap.rpcUrl, { timeout: config.uniswap.timeoutMs, retryCount: 0 }) });
 let decimals: [number, number] | undefined;
 
 /** Price of token1 in token0 units from sqrtPriceX96 (or the inverse when the asset is token0). */
