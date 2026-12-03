@@ -41,13 +41,19 @@ function setPolicy(address token, uint256 maxPerTx, uint256 dailyCap) external o
 function setTarget(address target, bool allowed) external onlyOwner;
 function setToken(address token, bool allowed) external onlyOwner;
 function withdraw(address token, uint256 amount, address to) external onlyOwner;
+function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount) external onlyOwner; // deposit + borrow as the wallet, no caps
 function pause() external;            // owner or watchdog
 function unpause() external onlyOwner;
+
+// Views
+function spentToday(address token) external view returns (uint256); // agent spend in the current UTC day
 
 // Events
 event ActionExecuted(bytes32 kind, address target, address token, uint256 amount);
 event Paused(address by);
 ```
+
+Caps count every action on its token: a deleverage (withdrawCollateral + swap of the same collateral) uses the collateral token's cap twice.
 
 Blocked actions revert. The agent logs the revert reason to HCS (F4), which triggers the watchdog.
 

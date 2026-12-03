@@ -8,7 +8,7 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - Read the matching spec before building a feature. If code and spec disagree, update the spec in the same step.
 - Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 panel, F6 D1 + D3, Uniswap oracle cross-check.
 
-## Layout (planned, not scaffolded yet)
+## Layout (`contracts/` built; `agent/`, `web/` planned)
 | Dir | Stack | Agent | Contents |
 |---|---|---|---|
 | `contracts/` | Solidity + Foundry | web-dev | GuardrailWallet, MockOracle, MockLendingPool (Aave v2 subset), MockSwap, MockToken |
@@ -23,12 +23,19 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - Zero spend: testnet only. LLM = Groq free tier (`openai/gpt-oss-120b`) primary, Gemini Flash-Lite free tier fallback, rule logic last.
 
 ## Commands
-Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1. Nothing below is verified yet - fill in once scaffolded.
-- Contracts: `cd contracts && forge build` / `forge test` (unverified)
-- Deploy: `forge script ... --rpc-url https://testnet.hashio.io/api --broadcast` (unverified; spends testnet HBAR, ask first)
-- Agent: `pnpm --filter agent dev` / `test` / `typecheck` (unverified)
-- Web: `pnpm --filter web dev` / `build` / `lint` (unverified)
-- Simulator (F6): `price:crash`, `price:wick`, `price:reset`, `seed` (planned names)
+Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `git submodule update --init --recursive` (forge-std, OpenZeppelin v5.1.0 in `contracts/lib`).
+- Contracts (verified): `cd contracts && forge build` / `forge test -vv` / `forge fmt --check`. Root shortcuts: `pnpm contracts:build`, `pnpm contracts:test`, `pnpm contracts:fmt`.
+- Local deploy (verified on anvil):
+  ```
+  anvil                                   # terminal 1
+  cd contracts && DEPLOYER_PRIVATE_KEY=<anvil key 0> AGENT_ADDRESS=<anvil acct 1> WATCHDOG_ADDRESS=<anvil acct 2> \
+    forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast
+  ```
+  Writes `contracts/deployments/<chainid>.json` (31337 is gitignored). Agent and web read addresses from that file.
+- Testnet deploy (UNVERIFIED; spends testnet HBAR, ask first): `cd contracts && forge script script/Deploy.s.sol --rpc-url $HEDERA_RPC_URL --broadcast --slow` with env from `.env`. Relay quirks are noted in `script/Deploy.s.sol`.
+- Simulator (F6, verified on anvil): `pnpm sim:status`, `pnpm price:crash [pct=40]`, `pnpm price:wick [pct=15]`, `pnpm price:reset`, `pnpm seed`, `pnpm liquidate [user]`. Wraps `contracts/script/sim.sh`. Env: `DEPLOYER_PRIVATE_KEY`, `RPC_URL` (default local anvil; set `RPC_URL=$HEDERA_RPC_URL` for testnet), `STEPS`/`STEP_SECONDS`/`WICK_SECONDS` for timing, `CAST_FLAGS`/`FORGE_FLAGS` for extra relay flags. Loads root `.env` if present.
+- Agent: `pnpm --filter agent dev` / `test` / `typecheck` (not scaffolded yet)
+- Web: `pnpm --filter web dev` / `build` / `lint` (not scaffolded yet)
 
 ## Hard event rules
 - Deadline: Sun Dec 6 2026, 12:00 pm EST. Plan to submit with >= 3h buffer.
@@ -53,4 +60,7 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1. Nothing below is ver
 - HCS messages must stay < 1024 bytes; store full reasoning off-chain keyed by `reasoningHash`.
 - Mock tokens are plain ERC20 - no HTS association. Real HTS tokens would need association via precompile `0x167`.
 - Use EVM addresses for contract calls, not `0.0.x` IDs.
+- HF math: HF 1.6 * (1 - 30%) = 1.12, not < 1. A 40% crash (default `price:crash`) is needed to make the unguarded twin liquidatable.
+- Agent daily caps roll over at UTC midnight (`block.timestamp / 1 days`); `seed` does not reset them, so repeat demos the same day can hit `ExceedsDailyCap`.
+- Wallet `Paused(address)` / `Unpaused(address)` events come from OpenZeppelin `Pausable`. `ActionExecuted.kind` is `bytes32("REPAY" | "SUPPLY" | "WITHDRAW" | "SWAP")`.
 - Groq free limit drops after Dec 14 2026 - fine for the event, not after.

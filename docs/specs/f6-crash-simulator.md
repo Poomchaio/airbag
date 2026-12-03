@@ -9,17 +9,17 @@
 | `MockOracle` | `setPrice(asset, price)` owner-only. Scripted crash / wick |
 | `MockLendingPool` | Minimal Aave v2 interface: `deposit`, `borrow`, `repay`, `getUserAccountData`, `liquidate`. Liquidation threshold 80%, penalty 10% |
 | `MockSwap` | `swap(tokenIn, tokenOut, amountIn, minOut)` at MockOracle price minus 0.3% fee. Used for deleverage (F3 option 3) |
-| `MockToken` x2 | Collateral token (e.g. mHBAR) and debt token (e.g. mUSDC) |
-| `MockLiquidator` script | Liquidates any position with HF < 1, to show what happens without the guardian |
+| `MockToken` x2 | Collateral token mWETH (18 dec, $3000) and debt token mUSDC (6 dec, $1) |
+| `liquidate` script (`contracts/script/sim.sh liquidate`) | Liquidates any position with HF < 1, to show what happens without the guardian |
 
 Mock tokens are plain ERC20 (no HTS association needed).
 
 ## Scripts
 
-- `price:crash` - drop price 30% over 2 min
+- `price:crash` - drop price 40% over 2 min (default; `pnpm price:crash 30` for 30%). A 30% drop only takes HF 1.6 to 1.12; 40% takes it to 0.96, so the unguarded twin becomes liquidatable
 - `price:wick` - drop 15% then recover within 1 min
 - `price:reset`
-- `seed` - create position at HF 1.6
+- `seed` - reset prices, bring the guarded wallet and the unguarded twin back to HF 1.6, refill the wallet idle buffer, unpause. Does not reset the agent daily caps (UTC day)
 
 ## Scenarios (the demo video)
 
