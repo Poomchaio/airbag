@@ -7,6 +7,7 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {GuardrailWallet} from "../src/GuardrailWallet.sol";
 import {MockToken} from "../src/mocks/MockToken.sol";
 import {MockLendingPool} from "../src/mocks/MockLendingPool.sol";
+import {StubOracle} from "./utils/StubOracle.sol";
 
 /// @dev F1 acceptance criteria. Rescue outcomes (HF) live in Rescue.t.sol.
 contract GuardrailWalletTest is Base {
@@ -160,6 +161,18 @@ contract GuardrailWalletTest is Base {
         vm.stopPrank();
         vm.prank(agent);
         vm.expectRevert(GuardrailWallet.OracleNotSet.selector);
+        wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
+    }
+
+    function test_ZeroOraclePriceRevertsWithNamedError() public {
+        StubOracle stub = new StubOracle();
+        vm.prank(owner);
+        wallet.setSlippageGuard(address(stub), 100);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PriceUnavailable.selector, address(weth)));
+        wallet.minOutFloor(address(weth), address(usdc), 1e18);
+        stub.set(address(weth), 3000e8);
+        vm.prank(agent);
+        vm.expectRevert(abi.encodeWithSelector(GuardrailWallet.PriceUnavailable.selector, address(usdc)));
         wallet.deleverage(address(pool), address(swapper), address(weth), address(usdc), 1e17, 300e6);
     }
 

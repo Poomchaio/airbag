@@ -58,6 +58,7 @@ contract GuardrailWallet is Ownable, Pausable {
     error SlippageExceeded(uint256 received, uint256 minOut);
     error MinOutTooLow(uint256 minOut, uint256 floor);
     error OracleNotSet();
+    error PriceUnavailable(address asset);
     error InvalidSlippage();
     error HealthFactorNotImproved(uint256 before, uint256 after_);
 
@@ -267,7 +268,11 @@ contract GuardrailWallet is Ownable, Pausable {
         if (address(oracle) == address(0)) revert OracleNotSet();
         uint256 unitIn = 10 ** IERC20Metadata(tokenIn).decimals();
         uint256 unitOut = 10 ** IERC20Metadata(tokenOut).decimals();
-        uint256 quote = amountIn * oracle.getPrice(tokenIn) * unitOut / (oracle.getPrice(tokenOut) * unitIn);
+        uint256 priceIn = oracle.getPrice(tokenIn);
+        if (priceIn == 0) revert PriceUnavailable(tokenIn);
+        uint256 priceOut = oracle.getPrice(tokenOut);
+        if (priceOut == 0) revert PriceUnavailable(tokenOut);
+        uint256 quote = amountIn * priceIn * unitOut / (priceOut * unitIn);
         return quote * (BPS - maxSlippageBps) / BPS;
     }
 
