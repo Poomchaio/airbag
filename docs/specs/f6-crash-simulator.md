@@ -19,7 +19,7 @@ Mock tokens are plain ERC20 (no HTS association needed).
 - `price:crash` - drop price 40% over 2 min (default; `pnpm price:crash 30` for 30%). A 30% drop only takes HF 1.6 to 1.12; 40% takes it to 0.96, so the unguarded twin becomes liquidatable
 - `price:wick` - drop 15% then recover within 1 min
 - `price:reset`
-- `seed` - reset prices, deposit any idle mWETH above the 2 mWETH buffer, bring the guarded wallet and the unguarded twin back to HF 1.6, refill the wallet idle buffer, unpause, and reset the agent daily caps (owner-only `resetSpent`) so D1 can be re-taken the same UTC day
+- `seed` - reset prices, restore the same fixed position for the guarded wallet and the unguarded twin (10 mWETH / 15k mUSDC, HF 1.6) whatever earlier takes left behind (owner `openPosition` / `ownerRepay` / `ownerWithdrawCollateral`; missing tokens minted), set the wallet idle buffer to exactly 2k mUSDC / 2 mWETH (extra goes back to the owner), unpause, and reset the agent daily caps (owner-only `resetSpent`) so D1 can be re-taken the same UTC day. Keeps the owner's risk profile (`triggerHf` / `targetHf`, F1)
 
 ## Scenarios (the demo video)
 
@@ -35,7 +35,7 @@ Tiny script with fixed rule `if HF < 1.5 repay to HF 1.8`. Same data, same walle
 
 ## Acceptance criteria
 
-- [ ] Each scenario runs from one command and is repeatable (price/seed/liquidate scripts verified on anvil; D1 with the agent verified on anvil 2026-12-03; D2/D3 pending). Known issue: `seed` re-targets HF 1.6 on the collateral the wallet already holds, so collateral and debt grow every take (10 -> 12 -> 14 mWETH) while caps stay fixed, and the final HF after a 40% crash drops take by take (1.26 -> 1.21). Fix idea: seed withdraws collateral above 10 mWETH (owner `ownerWithdrawCollateral`) before re-targeting.
+- [ ] Each scenario runs from one command and is repeatable (price/seed/liquidate scripts verified on anvil; D1 with the agent verified on anvil 2026-12-03; D2/D3 pending). `seed` restores an identical start state every take (fixed 2026-12-03; verified on anvil after crash + agent repay/supply/deleverage + liquidation + extra idle funds + extra debt: each seed ends at 10 mWETH / 15k mUSDC / HF 1.6 for both, idle 2k / 2, risk profile unchanged).
 - [ ] D1 + D3 (and D2 if done) recorded for the demo video: 2-4 min, >= 720p, own voice, no speed-up
 - [ ] D2 produces a comparison table (fees spent, final HF, liquidated yes/no)
 

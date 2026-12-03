@@ -78,7 +78,7 @@ case "${1:-status}" in
     status ;;
   seed)
     forge script script/Seed.s.sol --rpc-url "$RPC_URL" --broadcast \
-      --account "$OWNER_ACCOUNT" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS | grep -E "HF|Error|rror" || true
+      --account "$OWNER_ACCOUNT" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS | grep -E "HF|idle|risk|Error|rror" || true
     status ;;
   liquidate)
     user=${2:-$UNGUARDED}
