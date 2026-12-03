@@ -13,7 +13,8 @@ contract MockLendingPoolTest is Base {
     }
 
     function test_SeededPositionAccountData() public view {
-        (uint256 coll, uint256 debt, uint256 avail, uint256 lt, uint256 ltv, uint256 hf) = pool.getUserAccountData(alice);
+        (uint256 coll, uint256 debt, uint256 avail, uint256 lt, uint256 ltv, uint256 hf) =
+            pool.getUserAccountData(alice);
         assertEq(coll, 30_000e8);
         assertEq(debt, 15_000e8);
         assertEq(avail, 7_500e8); // 30k * 75% - 15k

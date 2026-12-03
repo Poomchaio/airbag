@@ -85,9 +85,13 @@ contract MockLendingPool is Ownable {
         return amount;
     }
 
-    function borrow(address asset, uint256 amount, uint256, /* interestRateMode */ uint16, /* referralCode */ address onBehalfOf)
-        external
-    {
+    function borrow(
+        address asset,
+        uint256 amount,
+        uint256, /* interestRateMode */
+        uint16, /* referralCode */
+        address onBehalfOf
+    ) external {
         _requireReserve(asset);
         if (onBehalfOf != msg.sender) revert DelegationNotSupported();
         if (amount == 0) revert ZeroAmount();
@@ -99,7 +103,10 @@ contract MockLendingPool is Ownable {
     }
 
     /// @param amount Capped at the outstanding debt (type(uint256).max repays all). Returns the amount repaid.
-    function repay(address asset, uint256 amount, uint256, /* rateMode */ address onBehalfOf) external returns (uint256) {
+    function repay(address asset, uint256 amount, uint256, /* rateMode */ address onBehalfOf)
+        external
+        returns (uint256)
+    {
         _requireReserve(asset);
         uint256 debt = debtOf[onBehalfOf][asset];
         if (debt == 0) revert NoDebt();

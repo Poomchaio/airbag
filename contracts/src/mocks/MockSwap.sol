@@ -19,7 +19,9 @@ contract MockSwap {
     error InsufficientOutput(uint256 amountOut, uint256 minOut);
     error ZeroAmount();
 
-    event Swap(address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut);
+    event Swap(
+        address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut
+    );
 
     constructor(MockOracle oracle_) {
         oracle = oracle_;
@@ -33,7 +35,10 @@ contract MockSwap {
     }
 
     /// @notice Output goes to msg.sender. Reverts if output < minOut or liquidity is short.
-    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut) external returns (uint256 amountOut) {
+    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut)
+        external
+        returns (uint256 amountOut)
+    {
         if (amountIn == 0) revert ZeroAmount();
         amountOut = quote(tokenIn, tokenOut, amountIn);
         if (amountOut < minOut) revert InsufficientOutput(amountOut, minOut);

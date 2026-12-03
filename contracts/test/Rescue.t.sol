@@ -146,7 +146,12 @@ contract RescueTest is Base {
         wallet.setPolicy(address(weth), type(uint256).max, type(uint256).max);
         // 4. generic call / direct token transfer through the wallet: no such entry points
         (bool ok,) = address(wallet).call(
-            abi.encodeWithSignature("execute(address,uint256,bytes)", address(weth), 0, abi.encodeCall(weth.transfer, (attacker, walletWeth)))
+            abi.encodeWithSignature(
+                "execute(address,uint256,bytes)",
+                address(weth),
+                0,
+                abi.encodeCall(weth.transfer, (attacker, walletWeth))
+            )
         );
         assertFalse(ok);
         (ok,) = address(wallet).call(abi.encodeCall(weth.transfer, (attacker, walletWeth)));

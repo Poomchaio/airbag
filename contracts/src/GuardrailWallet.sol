@@ -135,10 +135,13 @@ contract GuardrailWallet is Ownable, Pausable {
 
     /// @notice Owner opens or tops up the position: deposit wallet-held collateral and/or borrow into the wallet.
     /// Not subject to agent caps. Either amount may be 0.
-    function openPosition(address pool, address collateral, uint256 collateralAmount, address debtAsset, uint256 borrowAmount)
-        external
-        onlyOwner
-    {
+    function openPosition(
+        address pool,
+        address collateral,
+        uint256 collateralAmount,
+        address debtAsset,
+        uint256 borrowAmount
+    ) external onlyOwner {
         if (collateralAmount > 0) {
             IERC20(collateral).forceApprove(pool, collateralAmount);
             ILendingPool(pool).deposit(collateral, collateralAmount, address(this), 0);
