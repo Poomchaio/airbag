@@ -10,7 +10,7 @@ import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
 import { makeLogger, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
-import { check, maxAmount, rescue, type State } from "./safety.ts";
+import { check, maxAmount, NO_PLAN, plannerDue, rescue, type PlanMemo, type State } from "./safety.ts";
 import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
@@ -31,7 +31,7 @@ const history: { t: number; price: number; hf: number }[] = [];
 let base: { oracle: number; uni: number; t: number } | undefined; // cross-check baseline
 let lastActionMs = lastLoggedActionMs(); // the cooldown survives a restart
 let lastEmergencyHoldMs = 0;
-let lastPlan = { ms: 0, hf: Infinity, triggers: new Set<string>(), replanSoon: true };
+let lastPlan: PlanMemo = NO_PLAN;
 let divergenceFlagged = false;
 let uniswapDown = false;
 
@@ -114,7 +114,7 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
       if (snap.uni && base) div = divergence(s.priceColl, base.oracle, snap.uni, base.uni).flagged;
       superseded = s.hf < config.emergencyHf;
     } else stale = true;
-    lastPlan = { ms: Date.now(), hf: s.hf, triggers: new Set(snap.triggers), replanSoon: proposal.action !== "hold" };
+    lastPlan = { ms: Date.now(), hf: s.hf, triggers: new Set(snap.triggers), txAttempted: false }; // set true below if a tx is tried
   }
 
   const nowMs = Date.now();
@@ -152,6 +152,7 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
   if (!verdict.ok || proposal.action === "hold" || PLAN_ONCE) return;
 
   lastActionMs = nowMs;
+  if (kind === "planner") lastPlan.txAttempted = true;
   const fields = { action: proposal.action, amount: proposal.amount, asset: proposal.asset, reasoningHash };
   let sent: Awaited<ReturnType<typeof chain.execute>>;
   try {
@@ -226,13 +227,7 @@ async function tick() {
   if (s.hf < config.emergencyHf && cooled && nowMs - lastEmergencyHoldMs >= config.plannerIntervalSeconds * 1000) {
     return decide("emergency", { ...snap, triggers: [`hf<${config.emergencyHf}`, ...triggers] });
   }
-  // Planner quota: after a hold, re-plan only on a new trigger, a material HF drop, or after replanMinutes.
-  const replan =
-    lastPlan.replanSoon ||
-    triggers.some((t) => !lastPlan.triggers.has(t)) ||
-    s.hf < lastPlan.hf * (1 - config.replanHfDropPct / 100) ||
-    nowMs - lastPlan.ms >= config.replanMinutes * 60_000;
-  if (config.planner !== "off" && triggers.length && cooled && nowMs - lastPlan.ms >= config.plannerIntervalSeconds * 1000 && replan) {
+  if (config.planner !== "off" && plannerDue(nowMs, s.hf, triggers, lastPlan, lastActionMs)) {
     return decide("planner", snap);
   }
 }

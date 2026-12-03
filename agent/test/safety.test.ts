@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { config } from "../src/config.ts";
-import { check, maxAmount, rescue, simulate, type State } from "../src/safety.ts";
+import { check, maxAmount, NO_PLAN, plannerDue, rescue, simulate, type State } from "../src/safety.ts";
 import { rulePlan, type Proposal } from "../src/planner.ts";
 
 const WETH = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
@@ -195,4 +195,22 @@ test("healthy HF: non-emergency action needs a deterministic watcher trigger; ov
   const supply2 = p({ action: "supply_collateral", asset: WETH, amount: "2" }); // HF 1.6 -> 1.92
   assert.match(String((check(supply2, big, ctx) as { reason: string }).reason), /oversized/);
   assert.equal(check(supply2, big, { ...ctx, emergency: true }).ok, true);
+});
+
+test("plannerDue: LLM quota guard", () => {
+  const t0 = 10_000_000;
+  const trig = ["hf<1.5", "oracle_divergence"];
+  const held = { ms: t0, hf: 1.3, triggers: new Set(trig), txAttempted: false }; // hold or rejected proposal
+  const at = (min: number) => t0 + min * 60_000;
+  assert.equal(plannerDue(at(0), 1.3, trig, NO_PLAN, 0), true, "first trigger");
+  assert.equal(plannerDue(at(1), 1.3, [], NO_PLAN, 0), false, "no trigger");
+  assert.equal(plannerDue(at(1), 1.3, trig, held, 0), false, "hold / rejected + same triggers");
+  assert.equal(plannerDue(at(1), 1.3, [...trig, "price>2sigma"], held, 0), true, "new trigger");
+  assert.equal(plannerDue(at(1), 1.3 * 0.969, trig, held, 0), true, "3% further HF drop");
+  assert.equal(plannerDue(at(1), 1.3 * 0.98, trig, held, 0), false, "2% drop is not enough");
+  assert.equal(plannerDue(at(10), 1.3, trig, held, 0), true, "10 min elapsed");
+  assert.equal(plannerDue(at(1), 1.3, trig, { ...held, txAttempted: true }, at(0)), true, "after a tx: next interval");
+  assert.equal(plannerDue(at(0.5), 1.3, trig, { ...held, txAttempted: true }, 0), false, "planner interval 60s");
+  assert.equal(plannerDue(at(1), 1.3, trig, NO_PLAN, at(0.5)), false, "action cooldown");
+  assert.equal(plannerDue(at(1), 1.05, trig, NO_PLAN, 0), false, "HF < 1.1: the emergency floor owns it");
 });

@@ -27,7 +27,8 @@ export const config = {
   tickSeconds: num("TICK_SECONDS", 15),
   cooldownSeconds: num("ACTION_COOLDOWN_SECONDS", 60), // max 1 action per 60s per position
   plannerIntervalSeconds: num("PLANNER_INTERVAL_SECONDS", 60), // planner runs on trigger, at most once per interval
-  // After a hold, re-plan only if a new trigger appears, HF worsens by replanHfDropPct, or this many minutes pass.
+  // After a decision without a tx (hold or rejected), re-plan only if a new trigger appears, HF worsens by
+  // replanHfDropPct, or this many minutes pass.
   replanMinutes: num("PLANNER_REPLAN_MINUTES", 10),
   replanHfDropPct: 3,
   triggerHf: 1.5,

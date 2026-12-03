@@ -85,6 +85,26 @@ export function rescue(s: State, target: number, allowSwap: boolean, capShare = 
   return best;
 }
 
+/** What the watcher remembers about the last planner decision. */
+export type PlanMemo = { ms: number; hf: number; triggers: Set<string>; txAttempted: boolean };
+export const NO_PLAN: PlanMemo = { ms: 0, hf: Infinity, triggers: new Set(), txAttempted: false };
+
+/**
+ * Whether the LLM planner should run this tick (quota guard). Below the emergency HF the floor owns the range.
+ * After a decision that sent (or tried to send) a tx, re-plan at the next interval; after a hold or a rejected
+ * proposal only on a new trigger, a further replanHfDropPct HF drop, or after replanMinutes.
+ */
+export function plannerDue(nowMs: number, hf: number, triggers: string[], last: PlanMemo, lastActionMs: number): boolean {
+  if (!triggers.length || hf < config.emergencyHf) return false;
+  if (nowMs - lastActionMs < config.cooldownSeconds * 1000 || nowMs - last.ms < config.plannerIntervalSeconds * 1000) return false;
+  return (
+    last.txAttempted ||
+    triggers.some((t) => !last.triggers.has(t)) ||
+    hf < last.hf * (1 - config.replanHfDropPct / 100) ||
+    nowMs - last.ms >= config.replanMinutes * 60_000
+  );
+}
+
 export type Ctx = {
   divergence: boolean;
   uniswapOk: boolean; // this tick's Uniswap cross-check read succeeded
