@@ -246,6 +246,9 @@ contract GuardrailWallet is Ownable, Pausable {
     // ---------------------------------------------------------------- views
 
     /// @return Amount of `token` the agent has used in the current UTC day.
+    /// @dev ponytail: fixed UTC-day window (block.timestamp / 1 days). Ceiling: an agent can spend up to
+    /// 2x dailyCap across midnight (cap at 23:59, cap again at 00:00). Upgrade path: rolling 24h window
+    /// or a token bucket refilling dailyCap / 1 days per second.
     function spentToday(address token) public view returns (uint256) {
         return _spentDay[token] == block.timestamp / 1 days ? _spent[token] : 0;
     }
@@ -269,9 +272,6 @@ contract GuardrailWallet is Ownable, Pausable {
         if (!allowedPools[pool]) revert PoolNotAllowed(pool);
     }
 
-    /// @dev ponytail: fixed UTC-day window (block.timestamp / 1 days). Ceiling: an agent can spend up to
-    /// 2x dailyCap across midnight (cap at 23:59, cap again at 00:00). Upgrade path: rolling 24h window
-    /// or a token bucket refilling dailyCap / 1 days per second.
     function _spend(address token, uint256 amount) private {
         _recordSpend(token, _checkCaps(token, amount), amount);
     }
