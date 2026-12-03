@@ -46,7 +46,7 @@ for (const msg of msgs) {
         : "MISMATCH";
   if (status === "missing") missing++;
   else if (status !== "ok") bad++;
-  const clean = (v: unknown) => String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "?").slice(0, 40); // no terminal escapes
+  const clean = (v: unknown) => String(v ?? "").replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "?").slice(0, 40); // no terminal escapes
   console.log(`#${msg.seq} ${clean(msg.type)} ${clean(msg.action)} ${clean(hash.slice(0, 12))}... ${status}`);
 }
 console.log(`${msgs.length} messages, ${checked} with reasoningHash: ${checked - missing - bad} match, ${missing} missing locally, ${bad} invalid or mismatched`);

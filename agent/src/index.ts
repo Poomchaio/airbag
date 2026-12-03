@@ -24,7 +24,7 @@ const safeErr = (e: unknown) => {
   const revName = rev instanceof ContractFunctionRevertedError ? rev.data?.errorName : undefined;
   // viem errors: the one-line shortMessage (their full message carries request details and URLs).
   const text = `${revName ? `${revName}: ` : ""}${(err?.shortMessage ?? err?.message ?? "error").split("\n")[0]}`;
-  return text.replace(/https?:\/\/\S+/g, "<rpc>").slice(0, 300);
+  return text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, "<rpc>").slice(0, 300); // http(s), ws(s), ... URLs
 };
 
 const chain = await connect();
@@ -46,9 +46,18 @@ function lastLoggedActionMs(): number {
     const attempt = (m: { type?: string; detail?: string; tx?: string }) =>
       m.type === "action" || m.type === "blocked" || (m.type === "alert" && (!!m.tx || !!m.detail?.startsWith("send status unknown")));
     const lines = readFileSync(`${DATA_DIR}/hcs-local.jsonl`, "utf8").trim().split("\n").reverse();
-    const last = lines.map((l) => JSON.parse(l)).find(attempt);
-    const ms = last ? Date.parse(last.ts) : 0;
-    return Number.isFinite(ms) && ms <= Date.now() ? ms : 0;
+    for (const line of lines) {
+      let m;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue; // one bad line must not lose the cooldown
+      }
+      if (!attempt(m)) continue;
+      const ms = Date.parse(m.ts);
+      return Number.isFinite(ms) && ms <= Date.now() ? ms : 0;
+    }
+    return 0;
   } catch {
     return 0;
   }
@@ -160,7 +169,7 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
   if (!verdict.ok || proposal.action === "hold" || PLAN_ONCE) return;
 
   lastActionMs = nowMs;
-  if (kind === "planner") lastPlan.txAttempted = true;
+  lastPlan = { ...lastPlan, txAttempted: true }; // any tx (planner or emergency floor) lets the planner re-check next interval
   const fields = { action: proposal.action, amount: proposal.amount, asset: proposal.asset, reasoningHash };
   let sent: Awaited<ReturnType<typeof chain.execute>>;
   try {

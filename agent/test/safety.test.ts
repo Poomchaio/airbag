@@ -212,3 +212,17 @@ test("plannerDue: LLM quota guard", () => {
   assert.equal(plannerDue(at(1), 1.3, trig, NO_PLAN, at(0.5)), false, "action cooldown");
   assert.equal(plannerDue(at(1), 1.05, trig, NO_PLAN, 0), false, "HF < 1.1: the emergency floor owns it");
 });
+
+test("plannerDue: superseded plan, then an emergency rescue -> planner due next interval", () => {
+  const t0 = 20_000_000;
+  const trig = ["hf<1.5"];
+  // Superseded: memo stored at the fresh HF below the floor, no tx from the planner itself.
+  const superseded = { ms: t0, hf: 1.08, triggers: new Set(trig), txAttempted: false };
+  // The floor then sent a tx: index.ts marks any tx attempt with a spread copy.
+  const afterFloorTx = { ...superseded, txAttempted: true };
+  const at = t0 + 61_000;
+  assert.equal(plannerDue(at, 1.25, trig, superseded, t0), false, "without the mark the planner stays silent (HF 1.25 is not < 1.08 * 0.97)");
+  assert.equal(plannerDue(at, 1.25, trig, afterFloorTx, t0), true);
+  assert.equal(NO_PLAN.txAttempted, false);
+  assert.throws(() => ((NO_PLAN as { txAttempted: boolean }).txAttempted = true), "NO_PLAN is frozen");
+});

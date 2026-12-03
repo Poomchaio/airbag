@@ -33,6 +33,12 @@ const walletAbi = parseAbi([
   "error InsufficientCollateral()",
   "error NoDebt()",
   "error InsufficientOutput(uint256 amountOut, uint256 minOut)",
+  "error UnknownReserve(address asset)",
+  "error HealthFactorNotBelowOne(uint256 healthFactor)",
+  "error PriceNotSet(address asset)",
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
+  "error SafeERC20FailedOperation(address token)",
 ]);
 const poolAbi = parseAbi([
   "function getUserAccountData(address) view returns (uint256 totalCollateralETH, uint256 totalDebtETH, uint256 availableBorrowsETH, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",

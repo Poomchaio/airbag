@@ -87,7 +87,7 @@ export function rescue(s: State, target: number, allowSwap: boolean, capShare = 
 
 /** What the watcher remembers about the last planner decision. */
 export type PlanMemo = { ms: number; hf: number; triggers: Set<string>; txAttempted: boolean };
-export const NO_PLAN: PlanMemo = { ms: 0, hf: Infinity, triggers: new Set(), txAttempted: false };
+export const NO_PLAN: Readonly<PlanMemo> = Object.freeze({ ms: 0, hf: Infinity, triggers: new Set<string>(), txAttempted: false });
 
 /**
  * Whether the LLM planner should run this tick (quota guard). Below the emergency HF the floor owns the range.
