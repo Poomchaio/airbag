@@ -110,16 +110,17 @@ const CLOSE_FACTOR_BPS = 5000n; // MockLendingPool.CLOSE_FACTOR_BPS: one call co
  */
 export async function sendLiquidate(account: Address, user: Address, label: string, onState: (s: LiquidateState) => void) {
   const eth = window.ethereum;
-  if (!eth) return;
+  if (!eth) return onState({ status: "error", label, error: "No browser wallet found." });
   let hash: Hash | undefined;
+  let step = label; // what a failure is about: the approve or the liquidation
   let usdcDecimals = 6; // display only (error amounts); replaced by the token's own decimals() below
   const simulate = () =>
     publicClient.simulateContract({ account, address: dep.pool, abi: poolAbi, functionName: "liquidate", args: [dep.mWETH, dep.mUSDC, user, maxUint256] });
   const fail = (e: unknown) => {
     const rev = revertOf(e);
     const out = rev ? liquidateOutcome(rev.name, rev.args, usdcDecimals) : undefined;
-    if (out?.kind === "refused") onState({ status: "refused", label, text: out.text });
-    else onState({ status: "error", label, error: out?.text ?? errorText(e), hash });
+    if (out?.kind === "refused") onState({ status: "refused", label: step, text: out.text });
+    else onState({ status: "error", label: step, error: out?.text ?? errorText(e), hash });
   };
   onState({ status: "pending", label: `${label}: simulating` });
   try {
@@ -130,17 +131,27 @@ export async function sendLiquidate(account: Address, user: Address, label: stri
     } catch (e) {
       const rev = revertOf(e);
       if (rev?.name !== "ERC20InsufficientAllowance") return fail(e);
-      const debt = await publicClient.readContract({ address: dep.pool, abi: poolAbi, functionName: "debtOf", args: [user, dep.mUSDC] });
+      const [debt, balance] = await Promise.all([
+        publicClient.readContract({ address: dep.pool, abi: poolAbi, functionName: "debtOf", args: [user, dep.mUSDC] }),
+        publicClient.readContract({ address: dep.mUSDC, abi: erc20Abi, functionName: "balanceOf", args: [account] }),
+      ]);
+      // ponytail: the 50% close factor is an upper bound; a deeply underwater position is capped by its collateral and
+      // could need less. Fine for the demo (HF ~0.96 after a 40% crash); exact amount would mirror the pool's math.
       const need = (debt * CLOSE_FACTOR_BPS) / 10_000n;
+      // OZ v5 transferFrom checks the allowance before the balance: check the balance here so an empty account is not
+      // asked to pay for an approve that cannot help.
+      if (balance < need) return onState({ status: "error", label, error: liquidateOutcome("ERC20InsufficientBalance", [account, balance, need], usdcDecimals).text });
+      step = "Approve mUSDC";
       onState({ status: "pending", label: "Approve mUSDC for the pool" });
       await ensureChain(eth);
       const wc = createWalletClient({ account, chain: hederaTestnet, transport: custom(eth) });
       const { request } = await publicClient.simulateContract({ account, address: dep.mUSDC, abi: erc20Abi, functionName: "approve", args: [dep.pool, need] });
       hash = await wc.writeContract(request);
-      onState({ status: "sent", label: "Approve mUSDC", hash });
+      onState({ status: "sent", label: step, hash });
       const r = await publicClient.waitForTransactionReceipt({ hash, timeout: 90_000 });
-      if (r.status !== "success") return onState({ status: "reverted", label: "Approve mUSDC", hash });
+      if (r.status !== "success") return onState({ status: "reverted", label: step, hash });
       hash = undefined;
+      step = label;
       sim = await simulate();
     }
     onState({ status: "pending", label });

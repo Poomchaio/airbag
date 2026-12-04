@@ -74,6 +74,7 @@ const oracleAbi = parseAbi(["function getPrice(address) view returns (uint256)"]
 export const erc20Abi = parseAbi([
   "function decimals() view returns (uint8)",
   "function symbol() view returns (string)",
+  "function balanceOf(address account) view returns (uint256)",
   "function approve(address spender, uint256 amount) returns (bool)",
   "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
   "error ERC20InvalidSpender(address spender)",

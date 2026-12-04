@@ -133,70 +133,106 @@ export const ago = (ms: number) => {
   return `${Math.floor(s / 86400)}d ago`;
 };
 
-// ---- Crash test card: LiquidationCall history + liquidate outcomes ----
+// ---- Crash test card: pool event history + liquidate outcomes ----
 
 /** keccak256("LiquidationCall(address,address,address,uint256,uint256,address)") from MockLendingPool. */
 export const LIQUIDATION_TOPIC0 = "0x62c17e2a17a00d43cfce82c97a035e2fad4eabdb8d38fdd8ca59ee150ecbebb6";
+/**
+ * keccak256("Borrow(address,address,uint256)"). Marks a (re)built position: a liquidation always lowers the debt,
+ * so `seed` (Seed.s.sol) borrows it back; the agent never borrows (typed actions only: repay, supply, deleverage).
+ */
+export const BORROW_TOPIC0 = "0x312a5e5e1079f5dda4e95dbbd0b908b291fd5b992ef22073643ab691572c5b52";
 /** Mirror node rejects topic filters without a timestamp range, and the range must be within 7 days. */
 export const MIRROR_LOG_WINDOW_S = 7 * 86_400 - 60;
 
-export type Liquidation = {
-  user: string; // lowercase 0x address
+type LogRef = { user: string; tx: string; index: number; consensus: string }; // user lowercase, consensus "seconds.nanos"
+export type Liquidation = LogRef & {
+  kind: "liquidation";
   collateralAsset: string;
   debtAsset: string;
   debtCovered: bigint;
   collateralSeized: bigint;
   liquidator: string;
-  tx: string;
-  consensus: string; // mirror "seconds.nanos"
 };
+export type Borrow = LogRef & { kind: "borrow" };
+export type PoolEvent = Liquidation | Borrow;
 
 const topicAddr = (t: unknown) => (typeof t === "string" && /^0x0{24}[0-9a-fA-F]{40}$/.test(t) ? `0x${t.slice(26).toLowerCase()}` : null);
 
-/** One mirror-node contract log -> LiquidationCall, or null if it is anything else / malformed. */
-export function decodeLiquidationLog(l: unknown): Liquidation | null {
+/** One mirror-node pool log -> LiquidationCall / Borrow, or null if it is anything else or malformed. */
+export function decodePoolLog(l: unknown): PoolEvent | null {
   if (!l || typeof l !== "object") return null;
   const o = l as Record<string, unknown>;
   const topics = o.topics;
-  if (!Array.isArray(topics) || topics.length !== 4 || String(topics[0]).toLowerCase() !== LIQUIDATION_TOPIC0) return null;
+  const tx = typeof o.transaction_hash === "string" && isTxHash(o.transaction_hash) ? o.transaction_hash : null;
+  if (!Array.isArray(topics) || !tx || !Number.isSafeInteger(o.index) || !isConsensusTs(o.timestamp)) return null;
+  const ref = { tx, index: o.index as number, consensus: o.timestamp };
+  const t0 = String(topics[0]).toLowerCase();
+  if (t0 === BORROW_TOPIC0 && topics.length === 3) {
+    const user = topicAddr(topics[2]); // Borrow(asset indexed, user indexed, amount)
+    return user ? { kind: "borrow", user, ...ref } : null;
+  }
+  if (t0 !== LIQUIDATION_TOPIC0 || topics.length !== 4) return null;
   const [collateralAsset, debtAsset, user] = topics.slice(1).map(topicAddr);
   const data = typeof o.data === "string" && /^0x[0-9a-fA-F]{192}$/.test(o.data) ? o.data.slice(2) : null;
-  const tx = typeof o.transaction_hash === "string" && isTxHash(o.transaction_hash) ? o.transaction_hash : null;
-  if (!collateralAsset || !debtAsset || !user || !data || !tx || !isConsensusTs(o.timestamp)) return null;
-  const liquidator = topicAddr(`0x${data.slice(128)}`);
-  if (!liquidator) return null;
+  const liquidator = data ? topicAddr(`0x${data.slice(128)}`) : null;
+  if (!collateralAsset || !debtAsset || !user || !data || !liquidator) return null;
   return {
+    kind: "liquidation",
     user,
     collateralAsset,
     debtAsset,
     debtCovered: BigInt(`0x${data.slice(0, 64)}`),
     collateralSeized: BigInt(`0x${data.slice(64, 128)}`),
     liquidator,
-    tx,
-    consensus: o.timestamp,
+    ...ref,
   };
 }
 
-/** [from, to] second ranges covering fromS..toS, each inside the mirror's 7-day topic-filter limit. Oldest first. */
+/**
+ * [from, to] second ranges covering fromS..toS, each inside the mirror's 7-day topic-filter limit. Oldest first.
+ * Consecutive windows share their boundary second (the mirror reads lte:X as X.000000000, so a log at X.5 would
+ * fall between gte:X+1 windows): callers dedupe with `eventKey`.
+ */
 export function logWindows(fromS: number, toS: number, maxS = MIRROR_LOG_WINDOW_S): [number, number][] {
   const out: [number, number][] = [];
-  for (let a = Math.floor(fromS); a <= toS; a += maxS + 1) out.push([a, Math.min(toS, a + maxS)]);
-  return out;
+  for (let a = Math.floor(fromS); ; ) {
+    const b = Math.min(Math.ceil(toS), a + maxS);
+    out.push([a, b]);
+    if (b >= toS) return out;
+    a = b;
+  }
 }
 
-export type LiquidationSummary = { count: number; debtCovered: bigint; collateralSeized: bigint; latest?: Liquidation };
+export const eventKey = (e: { tx: string; index: number }) => `${e.tx.toLowerCase()}:${e.index}`;
 
-/** Badge state for one position: every liquidation of `user`, totals, and the newest one (for the tx link). */
-export function liquidationsFor(all: Liquidation[], user: string): LiquidationSummary {
-  const mine = all.filter((l) => l.user === user.toLowerCase());
-  // "seconds.nanos" -> exact ns, so two liquidations in the same second still order correctly.
-  const ns = (ts: string) => BigInt(ts.split(".")[0]) * 10n ** 9n + BigInt(ts.split(".")[1].padEnd(9, "0"));
-  const latest = mine.reduce<Liquidation | undefined>((a, l) => (!a || ns(l.consensus) > ns(a.consensus) ? l : a), undefined);
+/** Exact ordering: consensus ns, then log index inside the same transaction. */
+const order = (e: LogRef) => BigInt(e.consensus.split(".")[0]) * 10n ** 9n + BigInt(e.consensus.split(".")[1].padEnd(9, "0"));
+const after = (a: LogRef, b: LogRef) => order(a) > order(b) || (order(a) === order(b) && a.index > b.index);
+
+export type LiquidationSummary = {
+  /** Liquidations of the current position (after its latest Borrow): drives the LIQUIDATED badge. */
+  count: number;
+  debtCovered: bigint;
+  collateralSeized: bigint;
+  latest?: Liquidation;
+  /** Liquidations before the position was rebuilt by `seed` (earlier demo takes). */
+  previous: number;
+};
+
+/** Badge state for one position: only liquidations after the user's latest Borrow (seed rebuild) count as current. */
+export function liquidationsFor(events: PoolEvent[], user: string): LiquidationSummary {
+  const u = user.toLowerCase();
+  const mine = events.filter((e) => e.user === u);
+  const rebuilt = mine.filter((e) => e.kind === "borrow").reduce<PoolEvent | undefined>((a, e) => (!a || after(e, a) ? e : a), undefined);
+  const liqs = mine.filter((e): e is Liquidation => e.kind === "liquidation");
+  const current = rebuilt ? liqs.filter((l) => after(l, rebuilt)) : liqs;
   return {
-    count: mine.length,
-    debtCovered: mine.reduce((s, l) => s + l.debtCovered, 0n),
-    collateralSeized: mine.reduce((s, l) => s + l.collateralSeized, 0n),
-    latest,
+    count: current.length,
+    debtCovered: current.reduce((s, l) => s + l.debtCovered, 0n),
+    collateralSeized: current.reduce((s, l) => s + l.collateralSeized, 0n),
+    latest: current.reduce<Liquidation | undefined>((a, l) => (!a || after(l, a) ? l : a), undefined),
+    previous: liqs.length - current.length,
   };
 }
 

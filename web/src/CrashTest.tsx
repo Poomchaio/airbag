@@ -1,13 +1,14 @@
 import { useState } from "react";
 import type { Address } from "viem";
 import { HASHSCAN, dep, tokenSymbol, type PositionNumbers, type Snapshot } from "./chain.ts";
-import { LEVEL_LABEL, fmtHf, fmtNum, fmtUsd, hfLevel, liquidationsFor, units, type Liquidation } from "./lib.ts";
+import type { PoolEventsState } from "./hooks.ts";
+import { LEVEL_LABEL, fmtHf, fmtNum, fmtUsd, hfLevel, liquidationsFor, units } from "./lib.ts";
 import { Skeleton } from "./Position.tsx";
 import { sendLiquidate, type LiquidateState } from "./wallet.ts";
 
 type Props = {
   snap?: Snapshot;
-  liquidations: { logs: Liquidation[]; error?: string; at?: number };
+  liquidations: PoolEventsState;
   wallet: { available: boolean; account?: Address };
   onTx: () => void;
 };
@@ -40,6 +41,8 @@ export function CrashTest({ snap, liquidations, wallet, onTx }: Props) {
         <p className="warn small">Liquidation history unavailable: {liquidations.error}</p>
       ) : liquidations.at === undefined ? (
         <p className="muted small">Loading liquidation history...</p>
+      ) : liquidations.truncated ? (
+        <p className="warn small">Liquidation history truncated: over 1000 pool events in a 7-day window, older ones not shown.</p>
       ) : null}
       <p className="muted small">Liquidation is permissionless: any account holding mUSDC can call it. Each press is simulated first; a refusal sends nothing.</p>
     </section>
@@ -63,7 +66,7 @@ type ColumnProps = {
 function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, setBusy, onTx }: ColumnProps) {
   const [tx, setTx] = useState<LiquidateState>({ status: "idle" });
   const level = hfLevel(pos.hf, snap.trigger, snap.target);
-  const sum = liquidationsFor(liquidations.logs, user);
+  const sum = liquidationsFor(liquidations.events, user);
   const last = sum.latest;
   const usdc = (v: bigint) => fmtNum(units(v, snap.decimals.usdc), 2);
   const weth = (v: bigint) => fmtNum(units(v, snap.decimals.weth));
@@ -88,7 +91,7 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
         {sum.count > 0 ? (
           <span className="badge-liq">LIQUIDATED{sum.count > 1 ? ` x${sum.count}` : ""}</span>
         ) : liquidations.at !== undefined ? (
-          <span className="chip chip-ok">Never liquidated</span>
+          <span className="chip chip-ok">{sum.previous > 0 ? "Not liquidated" : "Never liquidated"}</span>
         ) : null}
       </div>
       <p className="muted small">
@@ -136,6 +139,11 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
           </a>
         </p>
       ) : null}
+      {sum.previous > 0 ? (
+        <p className="muted small">
+          Previous take: liquidated{sum.previous > 1 ? ` ${sum.previous} times` : ""}, then rebuilt by seed.
+        </p>
+      ) : null}
       <div className="crash-action">
         <button
           type="button"
@@ -157,11 +165,20 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
   );
 }
 
+/** One persistent live region per column: only its children change, so screen readers announce every update. */
 function LiquidateStatus({ tx, guarded }: { tx: LiquidateState; guarded: boolean }) {
-  if (tx.status === "idle") return <p role="status" className="sr-only" />;
+  return (
+    <div role="status" className="liq-status">
+      <StatusBody tx={tx} guarded={guarded} />
+    </div>
+  );
+}
+
+function StatusBody({ tx, guarded }: { tx: LiquidateState; guarded: boolean }) {
+  if (tx.status === "idle") return null;
   if (tx.status === "refused") {
     return (
-      <div role="status" className="refused">
+      <div className="refused">
         <strong>{tx.text}</strong>
         <span className="small">
           {guarded ? "Airbag kept this position above HF 1, so nobody can liquidate it." : "This position is above HF 1 right now, so it cannot be liquidated."} Simulated
@@ -184,7 +201,7 @@ function LiquidateStatus({ tx, guarded }: { tx: LiquidateState; guarded: boolean
             : `${tx.label}: reverted onchain.`;
   const hash = "hash" in tx ? tx.hash : undefined;
   return (
-    <p role="status" className={tx.status === "error" || tx.status === "reverted" ? "error small" : "small"}>
+    <p className={tx.status === "error" || tx.status === "reverted" ? "error small" : "small"}>
       {text}{" "}
       {hash ? (
         <a href={`${HASHSCAN}/transaction/${hash}`} target="_blank" rel="noreferrer">

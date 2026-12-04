@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEPLOY_BLOCK, MIRROR_URL, dep, errorText, publicClient, readSnapshot, type Snapshot } from "./chain.ts";
-import { LIQUIDATION_TOPIC0, decodeLiquidationLog, decodeMessage, isConsensusTs, logWindows, type Liquidation, type LogMsg } from "./lib.ts";
+import { BORROW_TOPIC0, LIQUIDATION_TOPIC0, decodeMessage, decodePoolLog, eventKey, isConsensusTs, logWindows, type LogMsg, type PoolEvent } from "./lib.ts";
 
 const CHAIN_POLL_MS = 8_000;
 const TOPIC_POLL_MS = 4_000; // a new HCS message shows within ~4s + mirror lag (target <= 10s)
@@ -139,32 +139,45 @@ export function useDeployTime() {
 const LIQ_POLL_MS = 15_000; // liquidations are rare; slower than the topic feed
 const MAX_LOG_PAGES = 10; // per 7-day window, 100 logs per page
 
+export type PoolEventsState = { events: PoolEvent[]; error?: string; at?: number; truncated?: boolean };
+
 /**
- * Every LiquidationCall on the pool since the wallet's deploy block, from the mirror node contract logs.
- * Topic filters need a timestamp range of at most 7 days, so the range is split into windows. Waits for `deployedAt`.
+ * Pool LiquidationCall + Borrow logs since the wallet's deploy block, from the mirror node contract logs (Borrow marks
+ * a position rebuilt by `seed`, see `liquidationsFor`). Topic filters need a timestamp range of at most 7 days, so the
+ * range is split into windows. Waits for `deployedAt`.
  */
 export function useLiquidations(deployedAt: number | undefined) {
-  const [state, setState] = useState<{ logs: Liquidation[]; error?: string; at?: number }>({ logs: [] });
+  const [state, setState] = useState<PoolEventsState>({ events: [] });
+  const seq = useRef({ sent: 0, applied: 0 });
   const refresh = usePoll(async () => {
     if (deployedAt === undefined) return;
+    const id = ++seq.current.sent;
     try {
-      const logs: Liquidation[] = [];
+      const events = new Map<string, PoolEvent>(); // windows overlap by one second: dedupe by tx + log index
+      let truncated = false;
       for (const [from, to] of logWindows(deployedAt / 1000, Date.now() / 1000)) {
-        let url: string | undefined = `${MIRROR_URL}/api/v1/contracts/${dep.pool}/results/logs?topic0=${LIQUIDATION_TOPIC0}&timestamp=gte:${from}&timestamp=lte:${Math.ceil(to)}&order=asc&limit=100`;
-        for (let page = 0; url && page < MAX_LOG_PAGES; page++) {
+        let url: string | undefined = `${MIRROR_URL}/api/v1/contracts/${dep.pool}/results/logs?topic0=${LIQUIDATION_TOPIC0}&topic0=${BORROW_TOPIC0}&timestamp=gte:${from}&timestamp=lte:${to}&order=asc&limit=100`;
+        for (let page = 0; url; page++) {
+          if (page === MAX_LOG_PAGES) {
+            truncated = true;
+            break;
+          }
           const res = await fetch(url);
           if (!res.ok) throw new Error(`mirror node HTTP ${res.status}`);
           const body = (await res.json()) as { logs?: unknown[]; links?: { next?: unknown } };
           for (const l of body.logs ?? []) {
-            const d = decodeLiquidationLog(l);
-            if (d) logs.push(d);
+            const e = decodePoolLog(l);
+            if (e) events.set(eventKey(e), e);
           }
           const next = body.links?.next;
           url = typeof next === "string" && next.startsWith("/api/v1/") ? `${MIRROR_URL}${next}` : undefined;
         }
       }
-      setState({ logs, at: Date.now() });
+      if (id < seq.current.applied) return; // a newer refresh() already landed
+      seq.current.applied = id;
+      setState({ events: [...events.values()], at: Date.now(), truncated });
     } catch (e) {
+      if (id < seq.current.applied) return;
       setState((s) => ({ ...s, error: e instanceof Error ? e.message : "mirror node error" }));
     }
   }, LIQ_POLL_MS);
