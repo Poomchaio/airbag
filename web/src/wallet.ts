@@ -12,7 +12,19 @@ declare global {
 export function useInjectedWallet() {
   const [account, setAccount] = useState<Address>();
   const [chainId, setChainId] = useState<number>();
-  const eth = typeof window !== "undefined" ? window.ethereum : undefined;
+  const [eth, setEth] = useState(() => window.ethereum);
+
+  // Some wallets inject after page load: MetaMask fires `ethereum#initialized`; re-check once after 3s as a fallback.
+  useEffect(() => {
+    if (eth) return;
+    const pick = () => window.ethereum && setEth(() => window.ethereum);
+    window.addEventListener("ethereum#initialized", pick, { once: true });
+    const id = setTimeout(pick, 3000);
+    return () => {
+      window.removeEventListener("ethereum#initialized", pick);
+      clearTimeout(id);
+    };
+  }, [eth]);
 
   useEffect(() => {
     if (!eth) return;

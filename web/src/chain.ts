@@ -10,6 +10,7 @@ export const AGENT_TOPIC = isTopicId(env.VITE_HCS_TOPIC_ID) ? env.VITE_HCS_TOPIC
 export const WATCHDOG_TOPIC = isTopicId(env.VITE_WATCHDOG_TOPIC_ID) ? env.VITE_WATCHDOG_TOPIC_ID : undefined;
 export const HASHSCAN = "https://hashscan.io/testnet";
 
+export const DEPLOY_BLOCK = BigInt(deployment.deployBlock);
 export const dep = deployment as Record<"wallet" | "pool" | "oracle" | "mWETH" | "mUSDC" | "owner" | "agent" | "watchdog", Address>;
 
 export const hederaTestnet = defineChain({
@@ -138,7 +139,9 @@ export function errorText(e: unknown): string {
     const rev = e.walk((x) => x instanceof ContractFunctionRevertedError);
     if (rev instanceof ContractFunctionRevertedError) {
       const name = rev.data?.errorName;
-      if (name) return `${name}(${(rev.data?.args ?? []).map(String).join(", ")})`;
+      // uint args above 1e15 are 1e18-scaled HF / token amounts here: show them as decimals (InvalidRiskProfile(1.1, 1.7)).
+      const arg = (a: unknown) => (typeof a === "bigint" && a > 10n ** 15n ? formatUnits(a, 18) : String(a));
+      if (name) return `${name}(${(rev.data?.args ?? []).map(arg).join(", ")})`;
       return rev.reason ?? rev.shortMessage;
     }
     return e.shortMessage.split("\n")[0].replace(/https?:\/\/\S+/g, "<rpc>");
