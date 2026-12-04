@@ -12,36 +12,31 @@ Principle: **every important record points to something checkable onchain.** ENS
 
 ## Name
 
-- Parent name on **Sepolia** (zero spend), e.g. `airbag.eth`. Agent: `guardian.airbag.eth`.
+- Parent name on **Sepolia** (zero spend): `airbag.eth` (free on ENSv2 Sepolia on 2026-12-04; `ENS_PARENT_LABEL` picks another label if it is taken). Agent: `guardian.airbag.eth`.
 - We can only create subnames under a name we own.
 
-## Records
+## Decision: ENSv2 on Sepolia (checked 2026-12-04)
 
-Use ENSIP-26 agent record keys where one fits (check spec before building); otherwise these:
-
-| Key | Written by | Value | Verified against (Hedera testnet) |
-|---|---|---|---|
-| `hedera.account` | Owner (setup script) | Agent `0.0.x` | Guardrail Wallet `agent()` equals this account |
-| `hedera.wallet` | Owner (setup script) | Guardrail Wallet EVM address | Contract exists, `agent()` matches above |
-| `hedera.hcsTopic` | Owner (setup script) | Decision log topic ID | Recent messages on mirror node, sent by `hedera.account` |
-| `policy.maxPerTx` | Owner (setup script) | e.g. `500` | Guardrail Wallet `maxPerTx(token)` |
-| `policy.dailyCap` | Owner (setup script) | e.g. `2000` | Guardrail Wallet `dailyCap(token)` |
-| `status` | **Agent, automatically** | `active` / `paused` | Guardrail Wallet `paused()` |
-| `lastAction` | **Agent, automatically** | e.g. `repay 120 USDC @ <HashScan tx id>` | Tx exists, sent from the wallet, matches action |
-| `description`, `url`, `avatar` | Owner | Standard records | - |
-
-Agent-written records are updated after each executed action and on pause, so the profile is live, not a static label.
-
-Write access for the agent: ENSv2 Enhanced Access Control (delegate only `status` and `lastAction`) if available on Sepolia; fallback: agent key owns its own subname.
+- docs.ens.domains/learn/deployments: Sepolia now runs **ENSv2**; the ENSv1 Sepolia contracts "still exist but are no longer in use", and the Universal Resolver (`0xeEeE...EeEe`, same address as mainnet) resolves through ENSv2. Checked onchain: the UR proxy points at UniversalResolverV2, whose root registry maps `eth` to ETHRegistry `0xd4eb...a8b4`. So ENSv1 (Registry + Public Resolver) would not resolve; ENSv2 is the only working write path, and it is what the ENS track asks for.
+- ENSIP-26 (Draft) defines `agent-context` and `agent-endpoint[<protocol>]` only. We publish `agent-context` (and `agent-endpoint[web]` when the panel is hosted); no ENSIP-26 key fits the Hedera claims, so they keep the `hedera.*` / `policy.*` keys below.
+- Write access: ENSv2 **Enhanced Access Control** on a `PermissionedResolver`. `grantSetterRoles(setText(name, key, ""), agent)` gives the agent `ROLE_SET_TEXT` for exactly one key. Scope is per key, not per name (any name on that resolver), so the guardian resolver serves only `guardian.airbag.eth`; the parent has no resolver. Agent key: `status` and `lastAction` only; `setText(.., "description", ..)` from the agent reverts `EACUnauthorizedAccountRoles` (checked on the fork).
+- Owner txs (all `cast send --account airbag-owner`, the same owner key as the Guardrail Wallet), script `agent/scripts/ens-setup.ts`, re-runnable (each step checks state first):
+  1. VerifiableFactory `deployProxy(PermissionedResolverImpl, salt, initialize([(owner, ALL_ROLES)], [setText x 9]))`: resolver born with every record.
+  2. `deployProxy(UserRegistryImpl, salt, initialize([(owner, ALL_ROLES)]))`: subname registry (addresses predicted with `predictProxyAddress`).
+  3. MockUSDC `mint` (open on Sepolia) + `approve`; ETHRegistrar `commit`, wait 75s, `register("airbag", owner, secret, userRegistry, 0x0, 1 year, MockUSDC, 0)`: 8.000021 MockUSDC.
+  4. UserRegistry `setParent(ETHRegistry, "airbag")`, `register("guardian", owner, 0x0, resolver, roles, parent expiry)`.
+  5. Resolver `multicall(grantSetterRoles(status), grantSetterRoles(lastAction), setText for any stale owner record)`. Rerun the script after a cap change to refresh `policy.*`.
+- Verified on an anvil fork of Sepolia (owner impersonated, no key, no spend): 9 txs, ~2.1M gas in total; the Universal Resolver returns the records; rerun = "nothing to do"; an edited record is restored by a rerun with one tx.
+- Agent writes (`agent/src/ens.ts`): one `multicall(setText...)` tx from the agent's EVM key on Sepolia after each executed action and on a pause / unpause seen by the watcher (only on a change; current values are read first, so a restart does not rewrite). Own serial queue, never awaited by a tick or a rescue; bursts coalesce into one tx; a failure is one `ens_update_failed` alert per failure streak. Off when `ENS_NAME` is unset and always off on anvil (31337), so local runs never touch the live profile.
 
 ## Policy check (in F5 Control Panel)
 
-1. Read all records for the name (multicall, fixed key list).
-2. Read Guardrail Wallet values via `hedera.wallet`.
-3. Read recent HCS messages via `hedera.hcsTopic`.
-4. Compare each row of the table above: green when it matches, red with the reason when not.
+1. Read all records for the name: one Universal Resolver call, `resolve(name, multicall(text(node, key) x 12))` (fixed key list). UR address from viem's `sepolia` chain, not from our code.
+2. Read Guardrail Wallet values via `hedera.wallet` (Hedera JSON-RPC, two multicalls: `agent()` / `paused()`, then `policy` / `symbol` / `decimals` per token named in `policy.*`).
+3. Read the newest 5 HCS messages via `hedera.hcsTopic` (mirror node; their `payer_account_id` must be `hedera.account`), the account's EVM address (mirror node) and the `lastAction` receipt.
+4. Compare each row of the table above: green when it matches, red with the reason when not, "checking" while a read is in flight. `lastAction = none` and the description records are info rows.
 
-No hard-coded values: everything starts from the ENS name.
+No hard-coded values: everything starts from the ENS name (default `VITE_ENS_NAME`, any name can be typed). The card is its own lazy chunk (ENS normalization data, ~31 kB gzip, stays out of the main bundle) and refreshes every 30s. Record text is rendered as React text only; explorer links are built only from values that passed the format checks. Pure compare logic: `web/src/identity.ts` (tests `web/test/identity.test.ts`); I/O: `web/src/ens.ts`; UI: `web/src/Identity.tsx`.
 
 ## HCS-14 (Could)
 
@@ -51,11 +46,11 @@ No hard-coded values: everything starts from the ENS name.
 
 ## Acceptance criteria
 
-- [ ] `guardian.airbag.eth` resolves on Sepolia with the records above
-- [ ] Agent updates `status` and `lastAction` automatically after an action and on pause
-- [ ] Control Panel shows green when records match Hedera, red with reason when they don't (test by editing one record)
-- [ ] Works from the name alone, no hard-coded addresses
-- [ ] (Could) UAID registered; agent includes it in every HCS message
+- [ ] `guardian.airbag.eth` resolves on Sepolia with the records above (setup verified end to end on an anvil fork of Sepolia; the live run is an owner TODO: needs Sepolia ETH and the owner keystore)
+- [ ] Agent updates `status` and `lastAction` automatically after an action and on pause (updater verified on the fork: one coalesced `multicall(setText)` tx, unchanged values send nothing, a key without the grant is reported once; full agent run against live Sepolia not done)
+- [x] Control Panel shows green when records match Hedera, red with reason when they don't (test by editing one record): verified in the browser against the fork + live Hedera testnet; owner edit of `policy.maxPerTx` to 900 -> red "mUSDC: record 900, wallet 500"; setup rerun restored it
+- [x] Works from the name alone, no hard-coded addresses (unknown name -> "Name not found on Sepolia ENS (no resolver)", invalid name -> "Not a valid ENS name.")
+- [ ] (Could) UAID registered; agent includes it in every HCS message (out of scope for the deadline)
 
 ## Out of scope
 
