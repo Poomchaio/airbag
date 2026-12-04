@@ -13,7 +13,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { AGENT_DIR, loadDeployment } from "../../agent/src/config.ts";
 import { makeLogger, safeErr } from "../../agent/src/hcs.ts";
 import { knownAddresses } from "../../agent/src/safety.ts";
-import { fromChain, fromLog, newState, POLICIES, type ActionEvent, type Alert, type Policy } from "./rules.ts";
+import { fromChain, fromLog, newState, POLICIES, restore, save, type ActionEvent, type Alert, type Policy } from "./rules.ts";
 import { fileTail, readMirror, type Cursor } from "./sources.ts";
 
 const env = process.env;
@@ -44,6 +44,7 @@ const poolAbi = parseAbi([
   "function getUserAccountData(address) view returns (uint256 totalCollateralETH, uint256 totalDebtETH, uint256 availableBorrowsETH, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
 ]);
 const erc20Abi = parseAbi(["function decimals() view returns (uint8)"]);
+const oracleAbi = parseAbi(["function getPrice(address) view returns (uint256)"]);
 
 /** Startup reads retry with backoff (1s .. 30s): the watchdog must come up once the RPC is back, not exit. */
 async function retry<T>(what: string, fn: () => Promise<T>): Promise<T> {
@@ -113,6 +114,7 @@ const cursor: Cursor = (() => {
 cursor.topic = topicId;
 if (cursor.block === undefined || BigInt(cursor.block) > boot.latest) cursor.block = String(boot.latest); // anvil restarted: start from now
 function saveCursor() {
+  Object.assign(cursor, save(st, pendingPause));
   mkdirSync(DATA, { recursive: true });
   writeFileSync(`${CURSOR_FILE}.tmp`, JSON.stringify(cursor));
   renameSync(`${CURSOR_FILE}.tmp`, CURSOR_FILE);
@@ -133,10 +135,11 @@ async function readChain() {
   const from = BigInt(cursor.block!) + 1n;
   const upTo = to - from > 999n ? from + 999n : to; // relays cap eth_getLogs ranges
   const events = upTo >= from ? await pub.getContractEvents({ ...w, eventName: "ActionExecuted", fromBlock: from, toBlock: upTo }) : [];
-  const [acct, paused, trig, balance, gasPrice, head, ...caps] = await Promise.all([
+  const [acct, paused, trig, price, balance, gasPrice, head, ...caps] = await Promise.all([
     pub.readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet] }),
     pub.readContract({ ...w, functionName: "paused" }),
     pub.readContract({ ...w, functionName: "triggerHf" }).catch((e: unknown) => (isRevert(e) ? undefined : Promise.reject(e))),
+    pub.readContract({ address: dep.oracle, abi: oracleAbi, functionName: "getPrice", args: [dep.mWETH] }),
     pub.getBalance({ address: dep.agent }),
     pub.getGasPrice(),
     pub.getBlock({ blockNumber: upTo >= from ? upTo : to }),
@@ -160,6 +163,7 @@ async function readChain() {
   return {
     hf,
     triggerHf: trig === undefined ? DEFAULT_TRIGGER_HF : Number(formatUnits(trig, 18)),
+    price: Number(formatUnits(price, 8)),
     paused,
     chainNowMs: Number(head.timestamp) * 1000,
     actions,
@@ -176,6 +180,9 @@ async function readChain() {
 // ---- pause: simulated first, skipped when already paused, retried every poll until it lands
 let pendingPause: string | undefined;
 let pauseFailures = 0;
+// Re-arm what the last run had not finished: a pause that had not landed, the action-rate window, the last action.
+pendingPause = restore(st, cursor);
+if (pendingPause) console.log(`re-armed pending pause from the last run: ${pendingPause}`);
 let paused = false; // last onchain read
 async function pauseWallet(reason: string) {
   if (await pub.readContract({ ...w, functionName: "paused" })) {
@@ -220,7 +227,6 @@ while (!stopping) {
   } catch (e) {
     console.error("[source] error:", safeErr(e)); // mirror node / file hiccup: keep watching
   }
-  saveCursor();
   if (pendingPause) {
     try {
       if (await pauseWallet(pendingPause)) [pendingPause, pauseFailures] = [undefined, 0];
@@ -229,6 +235,7 @@ while (!stopping) {
       if (pauseFailures++ === 0) log("alert", { detail: `pause_failed (retrying every poll): ${err}` }); // logged once, not every poll
     }
   }
+  saveCursor(); // after the pause attempt: an unlanded pause is saved with the advanced cursor
   if (Date.now() - lastBeat >= HEARTBEAT_MS) {
     lastBeat = Date.now();
     const at = source === "hcs" ? `seq ${cursor.seq ?? "-"}` : `offset ${cursor.fileOffset}`;

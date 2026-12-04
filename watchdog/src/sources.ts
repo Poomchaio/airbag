@@ -1,9 +1,20 @@
 // Agent decision-stream readers for the Watchdog. Each calls onMsg per message and advances the cursor only past
 // messages already handled, so a failure (mirror page, handler) retries from the first unhandled message next poll.
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import type { Saved } from "./rules.ts";
 
-/** Persisted in watchdog/data/cursor.json: where to resume after a restart. */
-export type Cursor = { chainId: number; topic?: string; seq?: number; fileIno?: number; fileOffset: number; block?: string };
+/**
+ * Persisted in watchdog/data/cursor.json: where to resume after a restart, plus the state a restart must not lose
+ * (a pause not yet landed, the action-rate window, the last rescue action's block time).
+ */
+export type Cursor = {
+  chainId: number;
+  topic?: string;
+  seq?: number;
+  fileIno?: number;
+  fileOffset: number;
+  block?: string;
+} & Saved;
 
 const parse = (line: string): unknown => {
   try {

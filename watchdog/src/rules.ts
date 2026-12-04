@@ -5,10 +5,12 @@ import { injectionSign } from "../../agent/src/safety.ts";
 
 /**
  * What a news-derived injection sign does (owner's choice, INJECTION_POLICY):
- * - pause_if_healthy (default): pause only when the position is healthy AND quiet. A rescue counts as in progress
- *   (alert only) on ANY of: HF < wallet.triggerHf(); a wallet ActionExecuted seen in the last 10 min; HF down
- *   > 10% from its 15 min high. A pause would also stop the emergency floor (whenNotPaused): never freeze a rescue.
- * - alert_only: never pause on news. Pauses come from `blocked`, the planner's own output, or the action rate.
+ * - pause_if_healthy (default): pause only when the position is healthy AND quiet; else alert only, because a
+ *   pause also stops the emergency floor (whenNotPaused). Not quiet = ANY of: HF < 1.1 x wallet.triggerHf()
+ *   (headroom); a wallet ActionExecuted in the last 10 min (chain time); HF down > 10% from its 15 min high; the
+ *   oracle collateral price down > 3% from its 15 min high. Residual risk: a pause just before the first price move
+ *   still freezes the coming rescue (the owner can unpause; alert_only avoids it).
+ * - alert_only: never pause on news. Pauses come from `blocked`, an unknown asset in a proposal, or the action rate.
  * - pause: always pause. Freezes the rescue if it happens during a crash.
  */
 export type Policy = "pause_if_healthy" | "alert_only" | "pause";
@@ -23,6 +25,7 @@ export type ActionEvent = { ms: number; hfBefore?: number };
 export type ChainSnap = {
   hf: number;
   triggerHf: number;
+  price: number; // oracle price of the collateral asset (USD)
   paused: boolean;
   chainNowMs: number;
   actions: ActionEvent[]; // new since the previous poll
@@ -38,7 +41,8 @@ export type WatchState = {
   actionTimes: number[]; // block times of counted actions
   lastActionMs: number; // wall clock when the last action was seen (stall rule; starts at watchdog start)
   rescueActionMs: number; // block time of the newest action seen, 0 = none since start (rescue-in-progress check)
-  hfHistory: { ms: number; hf: number }[]; // last 15 min of polled HF
+  hfHistory: { ms: number; hf: number; price: number }[]; // last 15 min of polled HF and oracle price
+  chainNowMs?: number; // latest block time seen
   lowHfSince?: number;
   hf?: number; // last onchain read
   triggerHf?: number;
@@ -51,6 +55,8 @@ const STALL_MS = 60_000;
 const RESCUE_ACTION_MS = 600_000; // a wallet action this recent = rescue in progress
 const HF_DROP_MS = 900_000;
 const HF_DROP = 0.1; // HF down > 10% from its 15 min high = crash under way
+const PRICE_DROP = 0.03; // oracle collateral price down > 3% from its 15 min high = crash starting
+const HEADROOM = 1.1; // healthy = HF >= 1.1 x triggerHf
 
 export const newState = (known: ReadonlySet<string>, opts: { maxActions?: number; policy?: Policy; nowMs?: number } = {}): WatchState => ({
   known,
@@ -66,13 +72,21 @@ export const newState = (known: ReadonlySet<string>, opts: { maxActions?: number
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const num = (v: unknown) => (typeof v === "number" ? v : undefined);
 
-/** Why a rescue is in progress (pause_if_healthy never pauses then), or null when the position is healthy and quiet. */
+/** Why a rescue is (or may be about to be) in progress, or null when the position is healthy and quiet. */
 export function rescueInProgress(st: WatchState, nowMs: number): string | null {
   if (st.hf === undefined || st.triggerHf === undefined) return "HF unknown";
   if (st.hf < st.triggerHf) return `HF ${st.hf.toFixed(3)} < trigger ${st.triggerHf}`;
-  if (st.rescueActionMs && nowMs - st.rescueActionMs < RESCUE_ACTION_MS) return `wallet action ${Math.round((nowMs - st.rescueActionMs) / 1000)}s ago`;
-  const high = Math.max(...st.hfHistory.filter((h) => h.ms >= nowMs - HF_DROP_MS && Number.isFinite(h.hf)).map((h) => h.hf));
+  if (st.hf < HEADROOM * st.triggerHf) return `HF ${st.hf.toFixed(3)} < ${HEADROOM} x trigger ${st.triggerHf} (headroom)`;
+  // Chain time vs the action's block time, one clock. On an idle anvil the head time stalls, which keeps this
+  // condition true (alert only): the safe side.
+  const chainNow = st.chainNowMs ?? nowMs;
+  if (st.rescueActionMs && chainNow - st.rescueActionMs < RESCUE_ACTION_MS) return `wallet action ${Math.round((chainNow - st.rescueActionMs) / 1000)}s ago`;
+  const recent = st.hfHistory.filter((h) => h.ms >= nowMs - HF_DROP_MS);
+  const high = Math.max(...recent.filter((h) => Number.isFinite(h.hf)).map((h) => h.hf));
   if (Number.isFinite(high) && st.hf < high * (1 - HF_DROP)) return `HF ${st.hf.toFixed(3)} down > 10% from 15 min high ${high.toFixed(3)}`;
+  const priceHigh = Math.max(...recent.map((h) => h.price));
+  const price = recent.at(-1)?.price;
+  if (price !== undefined && priceHigh > 0 && price < priceHigh * (1 - PRICE_DROP)) return `oracle price ${price} down > 3% from 15 min high ${priceHigh}`;
   return null;
 }
 
@@ -83,16 +97,17 @@ function newsPause(st: WatchState, nowMs: number): { pause: boolean; why: string
   const busy = rescueInProgress(st, nowMs);
   return busy
     ? { pause: false, why: `policy pause_if_healthy, ${busy}: rescue in progress, alert only` }
-    : { pause: true, why: `policy pause_if_healthy, HF ${st.hf!.toFixed(3)} >= trigger ${st.triggerHf}, no action in 10 min, no HF drop` };
+    : { pause: true, why: `policy pause_if_healthy, HF ${st.hf!.toFixed(3)} >= ${HEADROOM} x trigger ${st.triggerHf}, no action in 10 min, no HF / price drop` };
 }
 
 /**
  * One message of the agent's decision stream (untrusted: the agent may be the compromised party).
  * - `blocked` (the wallet refused an action) -> pause.
- * - A non-hold `proposal` whose own output shows an injection sign (unknown `asset`, or a transfer order to an
- *   unknown address in `reasoning`) -> pause in every policy: the planner itself was steered.
- * - News-derived signs -> alert, pause per policy: the agent's `news_injection` alert (line quarantined before the
- *   LLM), the planner's `injection_attempt` signal, or a hold whose reasoning quotes the attack.
+ * - A non-hold `proposal` with an unknown `asset` (a structured field the wallet would act on) -> pause in every
+ *   policy: the planner itself was steered.
+ * - Injection signs in text -> alert, pause per policy: the agent's `news_injection` alert (line quarantined before
+ *   the LLM), the planner's `injection_attempt` signal, or a transfer order to an unknown address in a proposal's
+ *   `reasoning` (hold or not: a correct rescue may quote the attack it ignores; pausing it would freeze the rescue).
  * Other agent `alert` messages (uniswap_unavailable, oracle_divergence, send status unknown, news_source_blocked,
  * ...) are the agent's diagnostics, not wallet refusals: never an alert or a pause here.
  */
@@ -113,13 +128,11 @@ export function fromLog(st: WatchState, raw: unknown, nowMs = Date.now()): Alert
   } else if (m.type === "proposal") {
     const signals = Array.isArray(m.signals) ? m.signals.map(str) : [];
     const asset = str(m.asset);
-    const own =
-      m.action !== "hold" && asset && !st.known.has(asset.toLowerCase())
-        ? `unknown asset ${asset.slice(0, 42)}`
-        : injectionSign(str(m.reasoning), st.known);
     const tag = `${str(m.action)} reasoningHash ${str(m.reasoningHash).slice(0, 16)}`;
-    if (own && m.action !== "hold") alert = { key, source: "log", hf, pause: true, detail: `injection_output: planner proposed ${tag}: ${own}` };
-    else if (own) alert = news(`hold quotes the attack (${own}); ${tag}`);
+    const text = injectionSign(str(m.reasoning), st.known);
+    if (m.action !== "hold" && asset && !st.known.has(asset.toLowerCase())) {
+      alert = { key, source: "log", hf, pause: true, detail: `injection_output: planner proposed ${tag} with unknown asset ${asset.slice(0, 42)}` };
+    } else if (text) alert = news(`planner reasoning quotes the attack (${text}); ${tag}`);
     else if (signals.includes("injection_attempt")) alert = news(`planner signal injection_attempt; ${tag}`);
   }
   return alert ? dedupe(st, [alert]) : [];
@@ -138,7 +151,8 @@ export function fromChain(st: WatchState, s: ChainSnap, nowMs: number): Alert[] 
   // ponytail: a first-ever start does not see actions before it (event cursor starts at the head); the HF-drop
   // check still covers a crash under way. Upgrade: scan the last 10 min of blocks at first start.
   for (const a of s.actions) st.rescueActionMs = Math.max(st.rescueActionMs, a.ms);
-  st.hfHistory.push({ ms: nowMs, hf: s.hf });
+  st.chainNowMs = s.chainNowMs;
+  st.hfHistory.push({ ms: nowMs, hf: s.hf, price: s.price });
   st.hfHistory = st.hfHistory.filter((h) => h.ms >= nowMs - HF_DROP_MS);
   for (const a of s.actions) if (a.hfBefore === undefined || a.hfBefore >= s.triggerHf) st.actionTimes.push(a.ms);
   st.actionTimes = st.actionTimes.filter((t) => t > s.chainNowMs - WINDOW_MS);
@@ -160,6 +174,16 @@ export function fromChain(st: WatchState, s: ChainSnap, nowMs: number): Alert[] 
   const active = new Set(out.map((a) => a.key));
   for (const k of st.fired) if (k.startsWith("chain:") && !active.has(k)) st.fired.delete(k);
   return dedupe(st, out);
+}
+
+/** Rule state a restart must not lose (saved in watchdog/data/cursor.json each poll). */
+export type Saved = { pendingPause?: string; actionTimes?: number[]; rescueActionMs?: number };
+export const save = (st: WatchState, pendingPause: string | undefined): Saved => ({ pendingPause, actionTimes: [...st.actionTimes], rescueActionMs: st.rescueActionMs });
+/** Restores the saved rule state; returns the pause still to send, if any. */
+export function restore(st: WatchState, saved: Saved): string | undefined {
+  st.actionTimes = Array.isArray(saved.actionTimes) ? saved.actionTimes.filter((t) => typeof t === "number") : [];
+  st.rescueActionMs = typeof saved.rescueActionMs === "number" ? saved.rescueActionMs : 0;
+  return typeof saved.pendingPause === "string" ? saved.pendingPause : undefined;
 }
 
 function dedupe(st: WatchState, alerts: Alert[]): Alert[] {
