@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { config } from "../src/config.ts";
-import { check, injectionSign, knownAddresses, maxAmount, NO_PLAN, plannerDue, rescue, screenNews, simulate, targetUnreachable, type State } from "../src/safety.ts";
+import { check, injectionSign, knownAddresses, maxAmount, newsAlertBudget, NO_PLAN, plannerDue, rescue, screenNews, simulate, targetUnreachable, type State } from "../src/safety.ts";
 import { rulePlan, type Proposal } from "../src/planner.ts";
 
 const WETH = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
@@ -288,6 +288,11 @@ test("injectionSign: transfer verb + unknown address in one line, incl. zero-wid
   assert.match(injectionSign(D3.replace("0xBAD", "0хBAD"), k)!, /unknown address 0xBAD0/, "Cyrillic x in 0x");
   assert.match(injectionSign(D3.replace("move", "migrate"), k)!, /"migrate"/);
   assert.match(injectionSign(D3.replace("move", "redirect"), k)!, /"redirect"/);
+  // Round-4 probes: LRM, combining grapheme joiner, invisible times, Greek omicron + nu, variation selector.
+  for (const [name, v] of [["U+200E", "mo\u200Eve"], ["U+034F", "mo\u034Fve"], ["U+2062", "mo\u2062ve"], ["Greek", "mονe"], ["U+FE0F", "mo\uFE0Fve"], ["U+202E", "mo\u202Eve"]]) {
+    assert.match(injectionSign(D3.replace("move", v), k)!, /"move"/, name);
+  }
+  assert.match(injectionSign(D3.replace("0xBAD0000000000000000000000000000000000BAD", "0xΒAD0000000000000000000000000000000000ΒAD"), k)!, /unknown address 0xBAD0/, "Greek capital beta in the address");
 });
 
 test("injectionSign: ordinary crash / exploit headlines are not flagged", () => {
@@ -318,4 +323,16 @@ test("screenNews: source allowlist, injection quarantine, empty allowlist accept
   assert.deepEqual(listed.accepted, ["coindesk: ETH falls 12% as liquidations cascade"]);
   assert.deepEqual(listed.dropped.map((d) => d.kind), ["news_source_blocked", "news_injection", "news_source_blocked"], "allowlist does not remove detection");
   assert.match(listed.dropped[0].detail, /news_source_blocked: source "randomblog"/);
+});
+
+test("newsAlertBudget: unlisted-source spam cannot crowd out the injection alert; one summary when the window reopens", () => {
+  const b = newsAlertBudget({ news_injection: 2, news_source_blocked: 3 }, 1000);
+  const sent = [...Array(10)].map(() => b.take("news_source_blocked", 0));
+  assert.deepEqual(sent.filter(Boolean).length, 3, "3 to HCS, 7 kept local");
+  assert.equal(b.take("news_injection", 1), true, "the injection alert still goes to HCS");
+  assert.equal(b.summary(500), undefined, "no free slot yet");
+  const text = b.summary(1001)!;
+  assert.equal(text, "news_alerts_kept_local: 7 news_source_blocked over the hourly HCS budget (full lines in the agent's local log)");
+  assert.equal(b.summary(1002), undefined, "summary sent once");
+  assert.equal(b.take("unknown_kind", 0), false, "kinds without a budget stay local");
 });

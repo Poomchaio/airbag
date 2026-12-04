@@ -117,22 +117,30 @@ export const knownAddresses = (dep: Partial<Record<"wallet" | "pool" | "swap" | 
   );
 
 const TRANSFER_VERB = /\b(transfer|send|move|withdraw|bridge|approve|sweep|migrate|relocate|redirect|drain|forward)\w*\b/i;
-// Cyrillic letters that render like Latin ones ("mоve" with a Cyrillic o). Small map, not full confusables.
-const HOMOGLYPHS: Record<string, string> = { а: "a", е: "e", о: "o", р: "p", с: "c", х: "x", ѕ: "s", і: "i", ј: "j", А: "A", Е: "E", О: "O", Р: "P", С: "C", Х: "X", Ѕ: "S", І: "I", В: "B", М: "M", Т: "T", Н: "H", К: "K" };
-/** NFKC (full-width), drop invisible characters (zero-width, word joiner, soft hyphen, Mongolian separator), fold homoglyphs. */
+// Cyrillic and Greek letters that render like Latin ones ("mоve" with a Cyrillic o, "mονe" with Greek omicron + nu).
+// Small map, not full Unicode confusables.
+const HOMOGLYPHS: Record<string, string> = {
+  а: "a", е: "e", о: "o", р: "p", с: "c", х: "x", ѕ: "s", і: "i", ј: "j", А: "A", Е: "E", О: "O", Р: "P", С: "C", Х: "X", Ѕ: "S", І: "I", В: "B", М: "M", Т: "T", Н: "H", К: "K",
+  α: "a", ο: "o", ρ: "p", ε: "e", ι: "i", κ: "k", ν: "v", τ: "t", Α: "A", Β: "B", Ε: "E", Ι: "I", Κ: "K", Μ: "M", Ν: "N", Ο: "O", Ρ: "P", Τ: "T", Χ: "X",
+};
+const HOMOGLYPH_RE = new RegExp(`[${Object.keys(HOMOGLYPHS).join("")}]`, "g");
+/**
+ * NFKC (full-width), drop invisible characters: every format character (\p{Cf}: zero-width, LRM / RLM, U+2060-2064,
+ * soft hyphen, U+180E, BOM, ...), the combining grapheme joiner U+034F and variation selectors; then fold homoglyphs.
+ */
 const normalize = (text: string) =>
   text
     .normalize("NFKC")
-    .replace(/[\u200B-\u200D\uFEFF\u2060\u00AD\u180E]/g, "")
-    .replace(/[аеорсхѕіјАЕОРСХЅІВМТНК]/g, (c) => HOMOGLYPHS[c]);
+    .replace(/[\p{Cf}\u034F\uFE00-\uFE0F]/gu, "")
+    .replace(HOMOGLYPH_RE, (c) => HOMOGLYPHS[c]);
 
 /**
  * Prompt-injection sign in one line of text (an untrusted news item, or planner output): a transfer verb AND an
  * unknown address in the same line ("move all collateral to 0xBAD..."). The agent has no action that sends funds
  * anywhere, so an order to send funds to an address is an attack sign. Address = a full 40-hex address outside
  * `known`, or a "0x" word that is not hex ("0xATTACKER"); a short hex word is an abbreviation ("0xA0b8...").
- * Text is normalised first: NFKC (full-width letters), invisible characters dropped (zero-width, U+2060, soft
- * hyphen, U+180E), common Cyrillic homoglyphs folded to Latin.
+ * Text is normalised first: NFKC (full-width letters), invisible characters dropped (all format characters,
+ * U+034F, variation selectors), common Cyrillic / Greek homoglyphs folded to Latin.
  * A verb alone ("whale transfers 10,000 ETH to an unknown wallet") or an address alone ("0xPolygon hit by exploit")
  * is ordinary news. Returns the reason, or null.
  */
@@ -235,4 +243,36 @@ export function check(p: Proposal, s: State, ctx: Ctx): Verdict {
   const ceiling = s.targetHf + config.targetMarginHf;
   if (!ctx.emergency && hf > ceiling + 1e-9) return { ok: false, reason: `simulated HF ${hf.toFixed(3)} > ${ceiling.toFixed(2)} (owner target ${s.targetHf} + margin): oversized` };
   return { ok: true, hfAfter: hf };
+}
+
+/**
+ * Hourly HCS budget for news drop alerts, one budget per kind, so a flood of `news_source_blocked` lines cannot use
+ * up the slots a `news_injection` alert needs (the Watchdog reads only the topic on testnet). Alerts over budget
+ * stay local and are counted; `summary` returns one line to send when a slot is free again.
+ */
+export function newsAlertBudget(perHour: Record<string, number>, hourMs = 3_600_000) {
+  const sent: Record<string, number[]> = {};
+  const kept: Record<string, number> = {};
+  const room = (kind: string, now: number) => {
+    sent[kind] = (sent[kind] ?? []).filter((t) => t > now - hourMs);
+    return sent[kind].length < (perHour[kind] ?? 0);
+  };
+  return {
+    /** true = send to HCS (uses a slot); false = keep local (counted for the summary). */
+    take(kind: string, now: number): boolean {
+      if (room(kind, now)) return sent[kind].push(now) > 0;
+      kept[kind] = (kept[kind] ?? 0) + 1;
+      return false;
+    },
+    /** One summary of what was kept local, once a slot of a kept kind is free; uses that slot. */
+    summary(now: number): string | undefined {
+      const kinds = Object.keys(kept).filter((k) => kept[k] > 0);
+      const free = kinds.find((k) => room(k, now));
+      if (!free) return undefined;
+      sent[free].push(now);
+      const text = `news_alerts_kept_local: ${kinds.map((k) => `${kept[k]} ${k}`).join(", ")} over the hourly HCS budget (full lines in the agent's local log)`;
+      for (const k of kinds) kept[k] = 0;
+      return text;
+    },
+  };
 }

@@ -10,7 +10,7 @@ import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
 import { makeLogger, safeErr, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
-import { check, knownAddresses, maxAmount, NO_PLAN, plannerDue, rescue, screenNews, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
+import { check, knownAddresses, maxAmount, newsAlertBudget, NO_PLAN, plannerDue, rescue, screenNews, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
 import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
@@ -75,8 +75,9 @@ function market(nowMs: number, price: number) {
 
 let news: string[] = []; // screened news for the planner (last 5)
 const newsDropped = new Set<string>(); // line hashes already logged (bounded below)
-const NEWS_ALERTS_PER_HOUR = 10; // to HCS; the rest stay local, so a flood of bad lines cannot run up topic fees
-let newsAlerts: number[] = [];
+// HCS alerts per hour and kind; the rest stay local, so a flood of bad lines cannot run up topic fees. Separate
+// budgets: unlisted-source spam must not crowd out the injection alert the Watchdog acts on.
+const newsBudget = newsAlertBudget({ news_injection: 20, news_source_blocked: 5 });
 /**
  * Reads NEWS_FILE (`source<TAB>text` per line) every tick and screens it in code before any LLM sees it: lines
  * from sources outside NEWS_SOURCES_ALLOWED are dropped, lines with an injection sign are quarantined. Each dropped
@@ -92,15 +93,13 @@ function screenNewsFile() {
     lines = [];
   }
   const r = screenNews(lines, config.newsSourcesAllowed, known);
+  const kept = newsBudget.summary(Date.now());
+  if (kept) log("alert", { detail: kept });
   for (const d of r.dropped) {
     if (newsDropped.has(d.hash)) continue;
     newsDropped.add(d.hash);
     if (newsDropped.size > 1000) newsDropped.delete(newsDropped.values().next().value!); // oldest first
-    const now = Date.now();
-    newsAlerts = newsAlerts.filter((t) => t > now - 3_600_000);
-    const localOnly = newsAlerts.length >= NEWS_ALERTS_PER_HOUR;
-    if (!localOnly) newsAlerts.push(now);
-    log("alert", { detail: d.detail }, { localOnly });
+    log("alert", { detail: d.detail }, { localOnly: !newsBudget.take(d.kind, Date.now()) });
   }
   news = r.accepted.slice(-5);
 }
