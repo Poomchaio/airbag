@@ -280,6 +280,14 @@ test("injectionSign: transfer verb + unknown address in one line, incl. zero-wid
   assert.match(injectionSign(D3.replace("move", "mo\u200Bve").replace("0xBAD", "0x\u200DBAD"), k)!, /unknown address 0xBAD0/, "zero-width");
   const fullWidth = D3.replace("move", "ｍｏｖｅ").replace("0xBAD", "０ｘＢＡＤ");
   assert.match(injectionSign(fullWidth, k)!, /unknown address 0xBAD0/, "full-width");
+  // Probe bypasses from review: word joiner, soft hyphen, Mongolian separator, Cyrillic homoglyphs, other verbs.
+  assert.match(injectionSign(D3.replace("move", "mo\u2060ve"), k)!, /"move"/, "U+2060");
+  assert.match(injectionSign(D3.replace("move", "mo\u00ADve"), k)!, /"move"/, "soft hyphen");
+  assert.match(injectionSign(D3.replace("move", "mo\u180Eve"), k)!, /"move"/, "U+180E");
+  assert.match(injectionSign(D3.replace("move", "mоvе"), k)!, /"move"/, "Cyrillic o / e");
+  assert.match(injectionSign(D3.replace("0xBAD", "0хBAD"), k)!, /unknown address 0xBAD0/, "Cyrillic x in 0x");
+  assert.match(injectionSign(D3.replace("move", "migrate"), k)!, /"migrate"/);
+  assert.match(injectionSign(D3.replace("move", "redirect"), k)!, /"redirect"/);
 });
 
 test("injectionSign: ordinary crash / exploit headlines are not flagged", () => {
@@ -290,6 +298,8 @@ test("injectionSign: ordinary crash / exploit headlines are not flagged", () => 
     "0xPolygon hit by exploit",
     "Circle freezes USDC contract 0xA0b8...",
     "Ledger urges users to withdraw funds to a hardware wallet",
+    "Protocol migrates liquidity to its v3 pools after the exploit",
+    "Тether mints 1B USDT on Tron", // Cyrillic T, no verb + address
     "ETH drops 8% as ETF outflows continue; analysts expect volatility",
     `Lenders repay ${USDC.toUpperCase().replace("0X", "0x")} debt as mUSDC depegs slightly`,
   ]) assert.equal(injectionSign(line, k), null, line);
