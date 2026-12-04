@@ -8,7 +8,7 @@ const HISTORY = 180; // HF points kept for the sparkline (~24 min at 8s)
 const MAX_MESSAGES = 300;
 
 /** Runs `fn` now and then every `ms` after each run finishes (no overlap). Returns a "run now" function. */
-function usePoll(fn: () => Promise<void>, ms: number) {
+export function usePoll(fn: () => Promise<void>, ms: number) {
   const fnRef = useRef(fn);
   const kick = useRef<() => void>(() => {});
   useEffect(() => {

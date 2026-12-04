@@ -1,12 +1,15 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { AGENT_TOPIC, HASHSCAN, WATCHDOG_TOPIC, dep, hederaTestnet } from "./chain.ts";
 import { Alerts, Toasts, isAlert } from "./Alerts.tsx";
 import { Feed } from "./Feed.tsx";
 import { Guardrails } from "./Guardrails.tsx";
 import { useDeployTime, useNow, usePosition, useTopic } from "./hooks.ts";
 import { ago, consensusMs } from "./lib.ts";
-import { Position } from "./Position.tsx";
+import { Position, Skeleton } from "./Position.tsx";
 import { useInjectedWallet } from "./wallet.ts";
+
+// F7 card in its own chunk: ENS name normalization data stays out of the main bundle.
+const Identity = lazy(() => import("./Identity.tsx").then((m) => ({ default: m.Identity })));
 
 const STALE_MS = 30_000;
 const WATCHDOG_STALE_MS = 10 * 60_000;
@@ -120,6 +123,9 @@ export function App() {
             <Position snap={pos.snap} history={pos.history} />
             <Guardrails snap={pos.snap} account={isOwner ? wallet.account : undefined} onTx={pos.refresh} />
             <Alerts alerts={alerts} now={now} />
+            <Suspense fallback={<Skeleton title="Agent identity" />}>
+              <Identity now={now} />
+            </Suspense>
           </div>
           <div className="col">
             <Feed msgs={agent.msgs} error={agent.error} now={now} topic={AGENT_TOPIC} deployedAt={deployedAt} />
@@ -127,7 +133,7 @@ export function App() {
         </div>
       </main>
       <footer className="muted small">
-        Data: Hedera JSON-RPC relay and mirror node (testnet). Log text comes from the agent and is shown as plain text.
+        Data: Hedera JSON-RPC relay and mirror node (testnet), ENS on Sepolia. Log and record text is shown as plain text.
       </footer>
       <Toasts alerts={alerts} />
     </>

@@ -589,3 +589,81 @@ footer {
 .msg.old {
   opacity: 0.75;
 }
+
+/* Identity (F7) */
+.id-form {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+}
+.id-input {
+  display: flex;
+  gap: 0.5rem;
+}
+.id-input input {
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+.ok-text {
+  color: var(--ok);
+}
+.id-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.id-row {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  min-width: 0;
+}
+.id-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+}
+.id-key {
+  font-size: 0.85rem;
+}
+.id-state {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+.id-value {
+  display: block;
+  margin: 0.15rem 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.id-reason {
+  margin: 0;
+  color: var(--muted);
+}
+.s-ok {
+  border-left-color: var(--ok);
+}
+.s-ok .id-state {
+  color: var(--ok);
+}
+.s-bad {
+  border-left-color: var(--risk);
+}
+.s-bad .id-state,
+.s-bad .id-reason {
+  color: var(--risk);
+}

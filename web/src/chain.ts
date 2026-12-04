@@ -1,5 +1,14 @@
-// Chain config, ABIs and the one batched position read. Addresses come from the deployment file, never from components.
-import { BaseError, ContractFunctionRevertedError, UserRejectedRequestError, createPublicClient, defineChain, formatUnits, http, parseAbi, type Address } from "viem";
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  UserRejectedRequestError,
+  createPublicClient,
+  defineChain,
+  formatUnits,
+  http,
+  parseAbi,
+  type Address,
+} from "viem";
 import deployment from "../../contracts/deployments/296.json";
 import { isTopicId, liquidationPrice } from "./lib.ts";
 
@@ -9,6 +18,10 @@ export const MIRROR_URL: string = env.VITE_MIRROR_URL || "https://testnet.mirror
 export const AGENT_TOPIC = isTopicId(env.VITE_HCS_TOPIC_ID) ? env.VITE_HCS_TOPIC_ID : undefined;
 export const WATCHDOG_TOPIC = isTopicId(env.VITE_WATCHDOG_TOPIC_ID) ? env.VITE_WATCHDOG_TOPIC_ID : undefined;
 export const HASHSCAN = "https://hashscan.io/testnet";
+// F7: the agent's ENS profile on Sepolia. Default name only; the Identity card works from any typed name.
+export const ENS_NAME: string = env.VITE_ENS_NAME || "";
+export const ENS_RPC_URL: string = env.VITE_ENS_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
+export const ENS_APP = "https://sepolia.app.ens.domains";
 
 export const DEPLOY_BLOCK = BigInt(deployment.deployBlock);
 export const dep = deployment as Record<"wallet" | "pool" | "oracle" | "mWETH" | "mUSDC" | "owner" | "agent" | "watchdog", Address>;
@@ -28,6 +41,7 @@ export const publicClient = createPublicClient({ chain: hederaTestnet, transport
 
 export const walletAbi = parseAbi([
   "function owner() view returns (address)",
+  "function agent() view returns (address)",
   "function paused() view returns (bool)",
   "function policy(address) view returns (uint256 maxPerTx, uint256 dailyCap)",
   "function spentToday(address) view returns (uint256)",
@@ -49,7 +63,7 @@ const poolAbi = parseAbi([
   "function debtOf(address user, address asset) view returns (uint256)",
 ]);
 const oracleAbi = parseAbi(["function getPrice(address) view returns (uint256)"]);
-const erc20Abi = parseAbi(["function decimals() view returns (uint8)"]);
+export const erc20Abi = parseAbi(["function decimals() view returns (uint8)", "function symbol() view returns (string)"]);
 
 export type Cap = { symbol: string; maxPerTx: number; dailyCap: number; spent: number };
 export type Snapshot = {
