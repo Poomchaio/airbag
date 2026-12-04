@@ -27,7 +27,7 @@ Source: ethglobal.com/events/agenticmarkets/info/details and /prizes (read 2026-
 
 ### Hedera - Smartest DeFi Agent
 - [ ] AI agent decides and executes at least one DeFi action on Hedera testnet (F2, F3)
-- [ ] Public GitHub repo, README: setup, architecture, how the agent decides
+- [ ] Public GitHub repo, README: setup, architecture, how the agent decides (README written; repo not public yet)
 - [ ] Demo video showing the agent deciding and acting
 - Suggested by partner:
   - [ ] Reacts to live data: oracle prices, news, onchain events (F2)
@@ -52,9 +52,9 @@ Source: ethglobal.com/events/agenticmarkets/info/details and /prizes (read 2026-
 
 ### Uniswap - Build with Uniswap
 - [ ] Integrates the Uniswap stack (Uniswap API or v3 pool reads) (F2)
-- [ ] Public open-source repo with `FEEDBACK.md`
+- [ ] Public open-source repo with `FEEDBACK.md` (`FEEDBACK.md` written; repo not public yet)
 - [ ] Uniswap Developer Feedback Form submitted with link to `FEEDBACK.md`
-- [ ] README points to the exact contracts / lines of the integration
+- [x] README points to the exact contracts / lines of the integration (README "Partner integrations > Uniswap")
 
 ## Architecture
 
@@ -129,19 +129,19 @@ Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 control panel, F6 D1 + 
 
 ## Status (handoff)
 
-Updated 2026-12-04 Day 3 (watchdog + D3, F5 panel). Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
+Updated 2026-12-04 Day 3 (watchdog + D3, F5 panel, F7 ENS, README / FEEDBACK). Summary: F1-F5 built, F7 built (fork-verified), D2 in progress, README / FEEDBACK.md written, F8 not started. Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
 
 | Feature | Status | Evidence |
 |---|---|---|
 | F1 Guardrail Wallet | Done, on testnet with risk profile | 68 Foundry tests pass; owner-set `triggerHf` / `targetHf` (default 1.5 / 1.7). Testnet redeployed in a54228a: wallet `0x67e956c35BfF597ADf7964a40f44E38e5eFd81AD`, risk profile 1.5 / 1.7, HF 1.6 (read live by the F5 panel) |
 | F3 Position Rescue Actions | Contracts done, agent drives them | repay / supply via the agent verified on anvil; no testnet rescue tx yet |
-| F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate / news:inject verified on anvil; D1 and D3 verified on anvil; testnet only `sim:status` so far |
+| F6 Crash Simulator | Scripts done, D2 in progress | crash / wick / reset / seed / liquidate / news:inject verified on anvil; D1 and D3 verified on anvil; D2 (`pnpm d2`, `contracts/script/d2.sh`) in progress, results go in the F6 spec; testnet only `sim:status` so far |
 | F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; follows the owner's onchain risk profile (getters detected once, values validated, `target_unreachable` alert); D1 passes with Balanced and Conservative (lowest HF 1.15, final 1.32, 7 LLM calls each); 82 agent tests pass |
 | F4 Decision Log & Auto-Pause | Logger + Watchdog done; D3 verified on anvil | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash. Watchdog (`watchdog/`, separate process + key, `INJECTION_POLICY` default `pause_if_healthy`): anvil D3 at HF 1.6 (Aggressive profile) paused 2s after the inject; mid-crash injection (incl. right after a rescue lifted HF above the trigger) alerted without pausing; D1 with the watchdog running: no false pause. Agent quarantines injected news before the LLM, source allowlist `NEWS_SOURCES_ALLOWED`. 24 watchdog tests, 87 agent tests. Testnet watchdog not run (key not provisioned) |
 | F5 Owner Control Panel | Built, read-only verified on testnet | `web/` (Vite + React + viem). Live HF / caps / risk profile / paused from the testnet wallet (one Multicall3 read via Hashio), decision feed + alerts from mirror node topic `0.0.11713404`, stale indicators, phone width 360px. Owner pause / unpause / risk profile: simulate verified against testnet, MetaMask send not tested (needs the owner key in a browser wallet) |
-| F7 ENS Agent Profile | Day 3, after F5 | not started |
+| F7 ENS Agent Profile | Built, verified on a Sepolia fork | ENSv2 (Sepolia's ENSv1 is retired). airbag.eth + guardian.airbag.eth, per-key EAC grant (agent: status/lastAction only), Identity card green/red verified in the browser (fork ENS + live Hedera). Live registration: owner TODO |
 | F8 Paid Data (x402) | Last, only if time | not started |
-| README / FEEDBACK.md / video | Day 4 | not started |
+| README / FEEDBACK.md / video | README + FEEDBACK.md written, video not started | `README.md` (architecture, partner file:line pointers, demos, quickstart, security model, addresses, AI usage, libraries, limitations; D2 table TODO). `FEEDBACK.md` (Uniswap track) |
 
 Testnet deployment: addresses in `contracts/deployments/296.json`. Accounts (public): owner `0x5de86640248ffd7f48ff5859ab7970ced832cf5e`, agent `0xbcfb201e43089b5f2ed28124027c7535135f0aee` (Hedera `0.0.11693533`), watchdog `0x9b893a11ce227feef03b1a9e49738d89c1eb3f30`, liquidator `0x49d5931c88d3c3bdb3cbb2e15c5a631cc989dc7b`. Owner and liquidator keys are in Foundry keystores `airbag-owner` / `airbag-liquidator`; root `.env` holds public config only. `agent/.env` holds the agent key, Groq / Gemini keys and `HCS_TOPIC_ID`.
 
@@ -154,9 +154,11 @@ Day 3 next:
 - Decide on demo caps: 40% crash ends at HF ~1.2-1.3 with current caps, not 1.5 (F2 spec). `seed` position growth fixed (restores 10 mWETH / 15k mUSDC every take, verified on anvil).
 - Agent reads the risk profile from the redeployed testnet wallet. The `risk_profile_unavailable` alert at topic seq 10 (and HCS seq 1-13 overall) is from the old wallet; the F5 feed shows the whole topic.
 - [ ] **TODO (owner): F5 owner flow on testnet.** Import the owner key into MetaMask, `pnpm --filter web dev`, connect, then Pause / Unpause and set a preset; check the tx links and that the agent picks up the new profile. Set `VITE_WATCHDOG_TOPIC_ID` in `web/.env` once the watchdog topic exists. Host the build (Cloudflare Pages / Vercel) for the submission link.
-- D2 rule bot baseline: rule logic exists (`PLANNER=rules`), side-by-side run not done.
+- D2 rule bot vs agent: `pnpm d2` (rules then llm on one anvil wallet, see F6 spec), in progress.
+- [ ] **TODO (owner): F7 on Sepolia.** Fund owner (~0.01) + agent (~0.005) Sepolia ETH, run ens-setup.ts, set ENS_NAME / VITE_ENS_NAME.
+- [ ] **TODO: README D2 table** once D2 run lands.
 - [ ] TODO (watchdog, deferred nits from the last review): an old-format `cursor.json` without `wallet` is discarded once, so the mirror `seq` restarts from the 60s lookback; a pending news pause keeps its first `atMs` (a newer injection does not refresh the 10 min expiry); `atMs` is the read time, not the message `ts`; the `news_alerts_kept_local` summary can use a `news_injection` slot (`newsAlertBudget.summary` in `agent/src/safety.ts`).
 
 ## Open questions
 
-- [ ] ENSv2 on Sepolia: which contracts / how to create subnames? Read docs.ens.domains/ensv2/overview.
+- [x] ENSv2 on Sepolia: which contracts / how to create subnames? Answered in the F7 spec (VerifiableFactory + PermissionedResolver + UserRegistry, `agent/scripts/ens-setup.ts`).

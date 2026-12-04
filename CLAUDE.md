@@ -12,10 +12,12 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 | Dir | Stack | Agent | Contents |
 |---|---|---|---|
 | `contracts/` | Solidity + Foundry | web-dev | GuardrailWallet, MockOracle, MockLendingPool (Aave v2 subset), MockSwap, MockToken |
-| `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher (`src/index.ts`), Rescue Planner (`src/planner.ts`, prompt in `prompts/`), Safety Checker (`src/safety.ts`), HCS log (`src/hcs.ts`) |
+| `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher (`src/index.ts`), Rescue Planner (`src/planner.ts`, prompt in `prompts/`), Safety Checker (`src/safety.ts`), HCS log (`src/hcs.ts`), Uniswap cross-check (`src/uniswap.ts`), F7 ENS writer (`src/ens.ts`) + owner setup (`scripts/ens-setup.ts`) |
 | `watchdog/` | TypeScript, Node, viem (imports agent `config` / `hcs` / `safety`) | ai-engineer | F4 Watchdog: separate process, pause-only key. Rules `src/rules.ts`, log readers `src/sources.ts`, loop `src/index.ts`, `scripts/create-topic.ts` |
-| `web/` | Vite + React + viem | web-dev | Owner Control Panel (F5), read-only without wallet. Reads `src/chain.ts` (ABIs, one multicall), mirror polling `src/hooks.ts`, pure logic `src/lib.ts`, owner txs `src/wallet.ts` |
+| `web/` | Vite + React + viem | web-dev | Owner Control Panel (F5), read-only without wallet. Reads `src/chain.ts` (ABIs, one multicall), mirror polling `src/hooks.ts`, pure logic `src/lib.ts`, owner txs `src/wallet.ts`, F7 Identity card (`src/Identity.tsx`, I/O `src/ens.ts`, compare logic `src/identity.ts`) |
 | `docs/` | Markdown | - | Plans, specs, prompts. Must stay in the repo |
+
+Root `README.md` (judges) and `FEEDBACK.md` (Uniswap track) are written; keep README file:line pointers in sync when code moves.
 
 ## Network
 - Hedera testnet EVM, chain id `296`. JSON-RPC relay `https://testnet.hashio.io/api`.
@@ -64,6 +66,7 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
   - Env (all public, baked into the bundle): `VITE_HCS_TOPIC_ID` (agent topic), optional `VITE_WATCHDOG_TOPIC_ID` (alerts + "watchdog stale" after 10 min without a heartbeat), `VITE_RPC_URL`, `VITE_MIRROR_URL`. Addresses come from `contracts/deployments/296.json` at build time.
   - Chain reads: one Multicall3 call (canonical address exists on 296) every 8s; a failed read keeps the last snapshot and shows "Stale". Mirror node polled every 4s. Log text is rendered as text only (lint bans `dangerouslySetInnerHTML` / `innerHTML`).
   - Owner controls show only when the injected wallet account == `wallet.owner()`: pause / unpause and the risk profile (presets + custom, 1.2 <= trigger < target <= 3). Each tx is simulated first; reverts show the decoded custom error.
+- ENS (F7, ENSv2 Sepolia): owner runs cd agent && HCS_TOPIC_ID=0.0.11713404 node scripts/ens-setup.ts (DRY_RUN=1 to preview; re-runnable; cast signs with --account airbag-owner). Agent writes status/lastAction when ENS_NAME is set (agent key needs Sepolia ETH; off on anvil). Panel: VITE_ENS_NAME, optional VITE_ENS_RPC_URL; Identity card checks the records against the wallet + mirror node.
 
 ## Hard event rules
 - Deadline: Sun Dec 6 2026, 12:00 pm EST. Plan to submit with >= 3h buffer.
@@ -95,3 +98,4 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
 - Groq free limit drops after Dec 14 2026 - fine for the event, not after.
 - Oracle cross-check compares percent moves since a baseline taken at agent start (mock oracle $3000 vs real Uniswap ~$1500). Start the agent after `seed`, before the crash; a restart mid-crash re-baselines and hides the divergence. In every crash demo the mock oracle diverges from Uniswap, so `oracle_divergence` is flagged and deleverage is refused.
 - With Deploy.s.sol caps (2000 mUSDC, 3 mWETH per day, 500 / 1 per tx) a 40% crash ends around HF 1.3 whatever the owner's risk profile (fires `target_unreachable`). `seed` restores the same fixed position every take (10 mWETH / 15k mUSDC, idle 2 mWETH / 2k mUSDC) and keeps the owner's risk profile.
+- ENSv2 resolver roles are per key, not per name: the agent's ROLE_SET_TEXT for status/lastAction covers every name on that resolver, so only guardian.<label>.eth uses it (parent has no resolver).
