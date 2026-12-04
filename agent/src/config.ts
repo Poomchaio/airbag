@@ -83,6 +83,11 @@ export const config = {
   hcsTopicId: env.HCS_TOPIC_ID,
   hederaAccountId: env.AGENT_ACCOUNT_ID,
   hederaKey: env.AGENT_PRIVATE_KEY,
+
+  // ENS profile (F7): the agent writes `status` / `lastAction` of ENS_NAME on Sepolia with its EVM key (needs Sepolia
+  // ETH). Off when ENS_NAME is unset, and always off on anvil so local runs never touch the live profile.
+  ensName: env.ENS_NAME,
+  ensRpcUrl: env.ENS_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com",
 };
 
 export type Deployment = {
