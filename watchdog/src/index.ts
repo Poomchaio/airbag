@@ -1,32 +1,39 @@
-// Watchdog (F4): a separate process with its own pause-only key. Every poll it reads the agent's new decision-log
-// messages (HCS mirror node, or the local file mirror on anvil) and the wallet onchain, applies the alert rules
-// (rules.ts) and calls wallet.pause() on a pause alert. Its own alert / pause messages go to its own HCS topic
-// (submit key = watchdog key) or a local file.
+// Watchdog (F4): a separate process with its own pause-only key. Every poll it reads the wallet onchain, then the
+// agent's new decision-log messages (HCS mirror node, or the local file mirror on anvil), applies the alert rules
+// (rules.ts) and calls wallet.pause() on a pause alert. Its own alert / pause / heartbeat messages go to its own
+// HCS topic (submit key = watchdog key) or a local file.
 //
-// Onchain reads are the trusted half: wallet actions are counted from ActionExecuted events, not from the agent's
-// log, so an agent that stops logging cannot hide a burst of actions; HF, caps and balance come from the chain.
+// Onchain reads are the trusted half: wallet actions are counted from ActionExecuted events (block time, HF just
+// before each), not from the agent's log, so an agent that stops logging cannot hide a burst of actions.
 //
 //   pnpm watchdog          # = pnpm --filter watchdog dev
-import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { createPublicClient, createWalletClient, defineChain, formatEther, formatUnits, http, parseAbi, type Hex } from "viem";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, defineChain, formatEther, formatUnits, http, parseAbi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { AGENT_DIR, loadDeployment } from "../../agent/src/config.ts";
 import { makeLogger, safeErr } from "../../agent/src/hcs.ts";
 import { knownAddresses } from "../../agent/src/safety.ts";
-import { fromChain, fromLog, newState, type Alert } from "./rules.ts";
+import { fromChain, fromLog, newState, POLICIES, type ActionEvent, type Alert, type Policy } from "./rules.ts";
+import { fileTail, readMirror, type Cursor } from "./sources.ts";
 
 const env = process.env;
 const pos = (name: string, def: number) => (Number(env[name]) > 0 ? Number(env[name]) : def);
 const RPC_URL = env.RPC_URL ?? "http://127.0.0.1:8545";
 const POLL_MS = pos("POLL_SECONDS", 3) * 1000;
 const LOOKBACK_MS = pos("LOOKBACK_SECONDS", 60) * 1000;
+const HEARTBEAT_MS = pos("HEARTBEAT_SECONDS", 300) * 1000;
 const MIRROR_URL = env.MIRROR_URL ?? "https://testnet.mirrornode.hedera.com";
-const WATCHDOG_DIR = new URL("..", import.meta.url).pathname;
+const POLICY = (env.INJECTION_POLICY ?? "pause_if_healthy") as Policy;
+if (!POLICIES.includes(POLICY)) throw new Error(`INJECTION_POLICY must be one of ${POLICIES.join(" | ")}, got "${POLICY}"`);
+const DEFAULT_TRIGGER_HF = 1.5; // wallets without triggerHf() (pre risk profile): the agent's Balanced default
+const DATA = `${new URL("..", import.meta.url).pathname}data/`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const walletAbi = parseAbi([
   "function watchdog() view returns (address)",
   "function paused() view returns (bool)",
   "function pause()",
+  "function triggerHf() view returns (uint256)",
   "function policy(address) view returns (uint256 maxPerTx, uint256 dailyCap)",
   "function spentToday(address) view returns (uint256)",
   "event ActionExecuted(bytes32 indexed kind, address indexed target, address indexed token, uint256 amount)",
@@ -38,22 +45,40 @@ const poolAbi = parseAbi([
 ]);
 const erc20Abi = parseAbi(["function decimals() view returns (uint8)"]);
 
+/** Startup reads retry with backoff (1s .. 30s): the watchdog must come up once the RPC is back, not exit. */
+async function retry<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const ms = Math.min(30_000, 1000 * 2 ** i);
+      console.error(`[startup] ${what} failed: ${safeErr(e)}; retry in ${ms / 1000}s`);
+      await sleep(ms);
+    }
+  }
+}
+
 // ---- chain + key
-const chainId = await createPublicClient({ transport: http(RPC_URL) }).getChainId();
+const chainId = await retry("chain id", () => createPublicClient({ transport: http(RPC_URL) }).getChainId());
 const chain = defineChain({ id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: "HBAR", symbol: "HBAR", decimals: 18 }, rpcUrls: { default: { http: [RPC_URL] } } });
 const pub = createPublicClient({ chain, transport: http(RPC_URL) });
+const HEAD_LAG = chainId === 31337 ? 0n : 1n; // see readChain
 const dep = loadDeployment(chainId);
 const w = { address: dep.wallet, abi: walletAbi } as const;
 // EVM_PRIVATE_KEY overrides on anvil (anvil's public account 2), so the real watchdog key never signs local txs.
 const key = (env.EVM_PRIVATE_KEY ?? env.WATCHDOG_PRIVATE_KEY) as Hex | undefined;
 if (!key) throw new Error("set WATCHDOG_PRIVATE_KEY in watchdog/.env (or EVM_PRIVATE_KEY on anvil)");
 const account = privateKeyToAccount(key);
-const onchainWatchdog = await pub.readContract({ ...w, functionName: "watchdog" });
-if (onchainWatchdog.toLowerCase() !== account.address.toLowerCase()) throw new Error(`signer ${account.address} is not wallet.watchdog() ${onchainWatchdog}`);
+const boot = await retry("wallet reads", async () => ({
+  watchdog: await pub.readContract({ ...w, functionName: "watchdog" }),
+  latest: await pub.getBlockNumber(),
+  decimals: await Promise.all([dep.mWETH, dep.mUSDC].map((t) => pub.readContract({ address: t, abi: erc20Abi, functionName: "decimals" }))),
+}));
+if (boot.watchdog.toLowerCase() !== account.address.toLowerCase()) throw new Error(`signer ${account.address} is not wallet.watchdog() ${boot.watchdog}`);
 const walletClient = createWalletClient({ account, chain, transport: http(RPC_URL) });
 const tokens = [
-  { name: "mWETH", address: dep.mWETH, dec: await pub.readContract({ address: dep.mWETH, abi: erc20Abi, functionName: "decimals" }) },
-  { name: "mUSDC", address: dep.mUSDC, dec: await pub.readContract({ address: dep.mUSDC, abi: erc20Abi, functionName: "decimals" }) },
+  { name: "mWETH", address: dep.mWETH, dec: boot.decimals[0] },
+  { name: "mUSDC", address: dep.mUSDC, dec: boot.decimals[1] },
 ];
 
 // ---- own log: HCS topic with the watchdog's operator when set, else a local file
@@ -66,102 +91,92 @@ const log = makeLogger({
   topicId: env.WATCHDOG_TOPIC_ID,
   accountId: env.WATCHDOG_ACCOUNT_ID,
   key: env.WATCHDOG_PRIVATE_KEY,
-  file: `${WATCHDOG_DIR}data/watchdog-local.jsonl`,
+  file: `${DATA}watchdog-local.jsonl`,
 });
 
-const st = newState(knownAddresses([...Object.values(dep), account.address]), pos("MAX_ACTIONS_PER_10MIN", 5));
+const st = newState(knownAddresses(dep), { maxActions: pos("MAX_ACTIONS_PER_10MIN", 5), policy: POLICY });
 const startMs = Date.now();
-console.log(`airbag watchdog: chain ${chainId}, wallet ${dep.wallet}, signer ${account.address}, source ${source}, log sink ${sink}, pid ${process.pid}`);
 
-// ---- agent decision stream readers. Each returns the new messages since the previous call.
-const str = (v: unknown) => (typeof v === "string" ? v : "");
-const parse = (line: string): unknown => {
-  try {
-    return JSON.parse(line);
-  } catch {
-    return undefined; // one bad line is skipped, never fatal
-  }
-};
-
-const logFile = env.AGENT_LOG_FILE ?? `${AGENT_DIR}data/hcs-local.jsonl`;
-let offset = 0;
-let partial = "";
-let firstRead = true;
-function readFile(): unknown[] {
-  let size: number;
-  try {
-    size = statSync(logFile).size;
-  } catch {
-    return []; // the agent has not logged yet
-  }
-  if (size < offset) [offset, partial] = [0, ""]; // file replaced or truncated: start over
-  if (size === offset) return [];
-  const buf = Buffer.alloc(size - offset);
-  const fd = openSync(logFile, "r");
-  try {
-    readSync(fd, buf, 0, buf.length, offset);
-  } finally {
-    closeSync(fd);
-  }
-  offset = size;
-  const lines = (partial + buf.toString("utf8")).split("\n");
-  partial = lines.pop()!;
-  let msgs = lines.map(parse);
-  // On start, judge only the last LOOKBACK seconds: an old `blocked` from an earlier run must not pause now.
-  if (firstRead) msgs = msgs.filter((m) => Date.parse(str((m as { ts?: unknown })?.ts)) >= startMs - LOOKBACK_MS);
-  firstRead = false;
-  return msgs;
-}
+// ---- cursor, persisted so a restart neither misses nor re-judges messages; the LOOKBACK window is for a first start
+const CURSOR_FILE = `${DATA}cursor.json`;
 const topicId = env.HCS_TOPIC_ID ?? "";
 if (source === "hcs" && !/^\d+\.\d+\.\d+$/.test(topicId)) throw new Error(`HCS_TOPIC_ID must be a topic id like 0.0.123, got "${topicId}"`);
-// Cursor by consensus timestamp at start (the agent's own `ts` field could be backdated), then by sequence number.
-let mirrorNext = `/api/v1/topics/${topicId}/messages?order=asc&limit=100&timestamp=gt:${((startMs - LOOKBACK_MS) / 1000).toFixed(9)}`;
-async function readMirror(): Promise<unknown[]> {
-  const out: unknown[] = [];
-  for (let page = 0; page < 10; page++) {
-    const res = await fetch(MIRROR_URL + mirrorNext, { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new Error(`mirror node HTTP ${res.status}`); // 429 / 5xx: retried next poll from the same cursor
-    const body = (await res.json()) as { messages?: { sequence_number: number; message: string }[]; links?: { next?: string | null } };
-    for (const m of body.messages ?? []) {
-      out.push(parse(Buffer.from(m.message, "base64").toString("utf8")));
-      mirrorNext = `/api/v1/topics/${topicId}/messages?order=asc&limit=100&sequencenumber=gt:${m.sequence_number}`;
-    }
-    if (!body.links?.next || !body.messages?.length) break;
+const cursor: Cursor = (() => {
+  try {
+    const c = JSON.parse(readFileSync(CURSOR_FILE, "utf8")) as Cursor;
+    if (c.chainId === chainId) return { ...c, seq: c.topic === topicId ? c.seq : undefined };
+  } catch {
+    // first start (or unreadable cursor): fall back to the lookback window
   }
-  return out;
+  return { chainId, fileOffset: 0 };
+})();
+cursor.topic = topicId;
+if (cursor.block === undefined || BigInt(cursor.block) > boot.latest) cursor.block = String(boot.latest); // anvil restarted: start from now
+function saveCursor() {
+  mkdirSync(DATA, { recursive: true });
+  writeFileSync(`${CURSOR_FILE}.tmp`, JSON.stringify(cursor));
+  renameSync(`${CURSOR_FILE}.tmp`, CURSOR_FILE);
 }
+console.log(`airbag watchdog: chain ${chainId}, wallet ${dep.wallet}, signer ${account.address}, source ${source}, policy ${POLICY}, log sink ${sink}, pid ${process.pid}`);
+
+const tail = fileTail(env.AGENT_LOG_FILE ?? `${AGENT_DIR}data/hcs-local.jsonl`, cursor, startMs - LOOKBACK_MS);
+const mirror = { mirrorUrl: MIRROR_URL, topicId, sinceMs: startMs - LOOKBACK_MS };
 
 // ---- onchain snapshot
-let fromBlock = (await pub.getBlockNumber()) + 1n; // ActionExecuted from now on
+let lastHf: number | undefined;
+const hfOf = (acct: readonly bigint[]) => (acct[1] === 0n ? Infinity : Number(formatUnits(acct[5], 18)));
+const isRevert = (e: unknown) => e instanceof BaseError && !!e.walk((x) => x instanceof ContractFunctionRevertedError);
 async function readChain() {
-  const latest = await pub.getBlockNumber();
-  const to = latest - fromBlock > 999n ? fromBlock + 999n : latest; // relays cap eth_getLogs ranges
-  const events = to >= fromBlock ? await pub.getContractEvents({ ...w, eventName: "ActionExecuted", fromBlock, toBlock: to }) : [];
-  const [acct, balance, gasPrice, ...caps] = await Promise.all([
+  // Stop HEAD_LAG blocks short of the head: relays (Hashio) can serve a block before its logs are indexed. Not on
+  // anvil: it mines only on a tx, so the newest block (the last action) could stay unread until the next tx.
+  const to = (await pub.getBlockNumber()) - HEAD_LAG;
+  const from = BigInt(cursor.block!) + 1n;
+  const upTo = to - from > 999n ? from + 999n : to; // relays cap eth_getLogs ranges
+  const events = upTo >= from ? await pub.getContractEvents({ ...w, eventName: "ActionExecuted", fromBlock: from, toBlock: upTo }) : [];
+  const [acct, paused, trig, balance, gasPrice, head, ...caps] = await Promise.all([
     pub.readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet] }),
+    pub.readContract({ ...w, functionName: "paused" }),
+    pub.readContract({ ...w, functionName: "triggerHf" }).catch((e: unknown) => (isRevert(e) ? undefined : Promise.reject(e))),
     pub.getBalance({ address: dep.agent }),
     pub.getGasPrice(),
+    pub.getBlock({ blockNumber: upTo >= from ? upTo : to }),
     ...tokens.flatMap((t) => [pub.readContract({ ...w, functionName: "policy", args: [t.address] }), pub.readContract({ ...w, functionName: "spentToday", args: [t.address] })]),
   ]);
-  if (to >= fromBlock) fromBlock = to + 1n;
+  // Each action: its block's time, and HF at the block before it (fallback: the HF read at the previous poll).
+  const blockMs = new Map<bigint, number>();
+  const actions: ActionEvent[] = [];
+  for (const ev of events) {
+    if (!blockMs.has(ev.blockNumber)) blockMs.set(ev.blockNumber, Number((await pub.getBlock({ blockNumber: ev.blockNumber })).timestamp) * 1000);
+    const before = await pub
+      .readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet], blockNumber: ev.blockNumber - 1n })
+      .then(hfOf, () => lastHf);
+    actions.push({ ms: blockMs.get(ev.blockNumber)!, hfBefore: before });
+  }
+  if (upTo >= from) cursor.block = String(upTo);
+  const hf = hfOf(acct);
+  lastHf = hf;
   // ponytail: 1 day of costs = 24 wallet txs x 500k gas at today's gas price (HCS fees left out). Upgrade: measure.
   const minBalance = env.AGENT_MIN_BALANCE ? Number(env.AGENT_MIN_BALANCE) : Number(formatEther(gasPrice * 500_000n * 24n));
   return {
-      hf: acct[1] === 0n ? Infinity : Number(formatUnits(acct[5], 18)),
-      actions: events.length,
-      balance: Number(formatEther(balance)),
-      minBalance,
-      caps: tokens.map((t, i) => ({
-        token: t.name,
-        cap: Number(formatUnits((caps[2 * i] as readonly [bigint, bigint])[1], t.dec)),
-        spent: Number(formatUnits(caps[2 * i + 1] as bigint, t.dec)),
-      })),
+    hf,
+    triggerHf: trig === undefined ? DEFAULT_TRIGGER_HF : Number(formatUnits(trig, 18)),
+    paused,
+    chainNowMs: Number(head.timestamp) * 1000,
+    actions,
+    balance: Number(formatEther(balance)),
+    minBalance,
+    caps: tokens.map((t, i) => ({
+      token: t.name,
+      cap: Number(formatUnits((caps[2 * i] as readonly [bigint, bigint])[1], t.dec)),
+      spent: Number(formatUnits(caps[2 * i + 1] as bigint, t.dec)),
+    })),
   };
 }
 
 // ---- pause: simulated first, skipped when already paused, retried every poll until it lands
 let pendingPause: string | undefined;
 let pauseFailures = 0;
+let paused = false; // last onchain read
 async function pauseWallet(reason: string) {
   if (await pub.readContract({ ...w, functionName: "paused" })) {
     console.log(`wallet already paused (${reason})`);
@@ -171,13 +186,17 @@ async function pauseWallet(reason: string) {
   const hash = await walletClient.writeContract(request);
   const receipt = await pub.waitForTransactionReceipt({ hash, timeout: 60_000 });
   if (receipt.status !== "success") throw new Error(`pause tx ${hash} reverted`);
+  paused = true;
   log("pause", { tx: hash, detail: `wallet paused by watchdog: ${reason}` });
   return true;
 }
 
 function handle(alerts: Alert[]) {
   for (const a of alerts) {
-    log("alert", { hf: a.hf !== undefined && Number.isFinite(a.hf) ? Number(a.hf.toFixed(4)) : undefined, detail: `${a.pause ? "[pause] " : ""}${a.detail}` });
+    const hf = a.hf !== undefined && Number.isFinite(a.hf) ? Number(a.hf.toFixed(4)) : undefined;
+    // While paused, alerts driven by the agent's log stay local: whoever holds the agent key could otherwise make
+    // the watchdog spend its HBAR on topic fees. Chain alerts are one per condition, so they still go to HCS.
+    log("alert", { hf, detail: `${a.pause ? "[pause] " : ""}${a.detail}` }, { localOnly: paused && a.source === "log" });
     if (a.pause) pendingPause ??= a.detail.slice(0, 200);
   }
 }
@@ -186,17 +205,22 @@ let stopping = false;
 const stop = () => (stopping ? process.exit(130) : (stopping = true));
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
+let lastBeat = 0;
 while (!stopping) {
   try {
-    for (const m of source === "hcs" ? await readMirror() : readFile()) handle(fromLog(st, m));
-  } catch (e) {
-    console.error("[source] error:", safeErr(e)); // mirror node / file hiccup: keep watching
-  }
-  try {
-    handle(fromChain(st, await readChain(), Date.now()));
+    const snap = await readChain(); // first, so injection decisions see the current HF / trigger
+    paused = snap.paused;
+    handle(fromChain(st, snap, Date.now()));
   } catch (e) {
     console.error("[chain] error:", safeErr(e));
   }
+  try {
+    const onMsg = (m: unknown) => handle(fromLog(st, m));
+    await (source === "hcs" ? readMirror(cursor, mirror, onMsg) : tail(onMsg));
+  } catch (e) {
+    console.error("[source] error:", safeErr(e)); // mirror node / file hiccup: keep watching
+  }
+  saveCursor();
   if (pendingPause) {
     try {
       if (await pauseWallet(pendingPause)) [pendingPause, pauseFailures] = [undefined, 0];
@@ -205,7 +229,13 @@ while (!stopping) {
       if (pauseFailures++ === 0) log("alert", { detail: `pause_failed (retrying every poll): ${err}` }); // logged once, not every poll
     }
   }
-  for (let i = 0; i < POLL_MS / 100 && !stopping; i++) await new Promise((r) => setTimeout(r, 100));
+  if (Date.now() - lastBeat >= HEARTBEAT_MS) {
+    lastBeat = Date.now();
+    const at = source === "hcs" ? `seq ${cursor.seq ?? "-"}` : `offset ${cursor.fileOffset}`;
+    log("heartbeat", { hf: st.hf !== undefined && Number.isFinite(st.hf) ? Number(st.hf.toFixed(4)) : undefined, detail: `ok; paused ${paused}; policy ${POLICY}; ${source} ${at}; block ${cursor.block}` });
+  }
+  for (let i = 0; i < POLL_MS / 100 && !stopping; i++) await sleep(100);
 }
+saveCursor();
 await log.flush();
 console.log("watchdog stopped");

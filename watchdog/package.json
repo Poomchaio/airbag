@@ -8,9 +8,11 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env src/index.ts",
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "hcs:create-topic": "node --env-file-if-exists=.env scripts/create-topic.ts"
   },
   "dependencies": {
+    "@hashgraph/sdk": "2.81.0",
     "viem": "2.58.8"
   },
   "devDependencies": {

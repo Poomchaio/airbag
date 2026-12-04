@@ -34,6 +34,9 @@ importers:
 
   watchdog:
     dependencies:
+      '@hashgraph/sdk':
+        specifier: 2.81.0
+        version: 2.81.0(bn.js@5.2.5)(react-native@0.88.1(@babel/core@7.29.17)(react@19.3.1))
       viem:
         specifier: 2.58.8
         version: 2.58.8(typescript@7.0.2)(zod@4.6.7)
