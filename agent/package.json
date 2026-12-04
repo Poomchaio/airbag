@@ -10,7 +10,8 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "hcs:create-topic": "node --env-file-if-exists=.env scripts/create-topic.ts",
-    "hcs:verify": "node --env-file-if-exists=.env scripts/verify-reasoning.ts"
+    "hcs:verify": "node --env-file-if-exists=.env scripts/verify-reasoning.ts",
+    "ens:setup": "node scripts/ens-setup.ts"
   },
   "dependencies": {
     "@hashgraph/sdk": "2.81.0",
