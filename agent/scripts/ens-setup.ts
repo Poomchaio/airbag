@@ -63,6 +63,8 @@ const abi = {
     "function findExpiry(string label) view returns (uint64)",
     "function getSubregistry(string label) view returns (address)",
     "function getParent() view returns (address parent, string label)",
+    "function getResolver(string label) view returns (address)",
+    "function setResolver(uint256 anyId, address resolver)",
     "function setSubregistry(uint256 anyId, address registry)",
     "function setParent(address parent, string label)",
     "function register(string label, address owner, address registry, address resolver, uint256 roleBitmap, uint64 expiry) returns (uint256)",
@@ -123,7 +125,9 @@ const records: Record<string, string> = {
   "hedera.hcsTopic": topic,
   "policy.maxPerTx": await policy(0),
   "policy.dailyCap": await policy(1),
-  ...(url ? { url, "agent-endpoint[web]": url } : {}),
+  // Unset ENS_URL clears both (a stale panel link must not outlive the hosting).
+  url: url ?? "",
+  "agent-endpoint[web]": url ?? "",
 };
 const initial: Record<string, string> = { status: paused ? "paused" : "active", lastAction: "none" };
 
@@ -144,7 +148,7 @@ if (!(await code(resolver))) {
   const init = encodeFunctionData({
     abi: resolverAbi,
     functionName: "initialize",
-    args: [[{ account: owner, roleBitmap: ALL_ROLES }], Object.entries({ ...records, ...initial }).map(([k, v]) => setText(k, v))],
+    args: [[{ account: owner, roleBitmap: ALL_ROLES }], Object.entries({ ...records, ...initial }).filter(([, v]) => v !== "").map(([k, v]) => setText(k, v))],
   });
   send("deploy the guardian resolver with all records", ENS.factory, encodeFunctionData({ abi: abi.factory, functionName: "deployProxy", args: [ENS.resolverImpl, resolverSalt, init] }));
 }
@@ -179,16 +183,20 @@ if (parentOwner.toLowerCase() !== owner.toLowerCase()) {
 }
 // 4. Subname registry knows its parent (canonical name), then guardian.<label>.eth.
 const live = !DRY || (await code(userRegistry));
-if (!live || (await read<[Address, string]>(userRegistry, abi.registry, "getParent"))[1] !== LABEL)
+const parentLink = live ? await read<[Address, string]>(userRegistry, abi.registry, "getParent") : undefined;
+if (!parentLink || parentLink[0].toLowerCase() !== ENS.ethRegistry || parentLink[1] !== LABEL)
   send("link the subname registry to its parent", userRegistry, encodeFunctionData({ abi: abi.registry, functionName: "setParent", args: [ENS.ethRegistry, LABEL] }));
 if (!live || (await read<Address>(userRegistry, abi.registry, "findOwner", ["guardian"])).toLowerCase() !== owner.toLowerCase()) {
   const expiry = DRY && parentOwner.toLowerCase() !== owner.toLowerCase() ? BigInt(Math.floor(Date.now() / 1000)) + YEAR : await read<bigint>(ENS.ethRegistry, abi.registry, "findExpiry", [LABEL]);
   send(`register ${NAME}`, userRegistry, encodeFunctionData({ abi: abi.registry, functionName: "register", args: ["guardian", owner, ZERO, resolver, SUBNAME_ROLES, expiry] }));
+} else if ((await read<Address>(userRegistry, abi.registry, "getResolver", ["guardian"])).toLowerCase() !== resolver.toLowerCase()) {
+  send(`point ${NAME} at the guardian resolver`, userRegistry, encodeFunctionData({ abi: abi.registry, functionName: "setResolver", args: [BigInt(labelhash("guardian")), resolver] }));
 }
 // 5. Agent may write status / lastAction only (per-key EAC grant), and the owner records stay current.
 const resolverLive = !DRY || (await code(resolver));
 const grants: Hex[] = [];
 for (const key of AGENT_KEYS) {
+  // EAC resource of a per-key grant = uint256(keccak256(bytes(key))) (PermissionedResolver.decodeSetter; confirmed on the fork).
   const has = resolverLive && (await read<boolean>(resolver, resolverAbi, "hasRoles", [BigInt(keccak256(toHex(key))), ROLE_SET_TEXT, agent]));
   if (!has) grants.push(encodeFunctionData({ abi: resolverAbi, functionName: "grantSetterRoles", args: [setText(key, ""), agent] }));
 }
@@ -196,7 +204,7 @@ const stale: Hex[] = [];
 if (resolverLive && (await code(resolver)))
   for (const [k, v] of Object.entries(records)) {
     const cur = await read<Hex>(resolver, resolverAbi, "resolve", [dns, encodeFunctionData({ abi: resolverAbi, functionName: "text", args: [node, k] })]);
-    if (cur === "0x" || decodeFunctionResult({ abi: resolverAbi, functionName: "text", data: cur }) !== v) stale.push(setText(k, v));
+    if ((cur === "0x" ? "" : decodeFunctionResult({ abi: resolverAbi, functionName: "text", data: cur })) !== v) stale.push(setText(k, v));
   }
 if (grants.length || stale.length)
   send([grants.length ? `grant the agent ${AGENT_KEYS.join(" + ")}` : "", stale.length ? `update ${stale.length} owner record(s)` : ""].filter(Boolean).join("; "), resolver, encodeFunctionData({ abi: resolverAbi, functionName: "multicall", args: [[...grants, ...stale]] }));
