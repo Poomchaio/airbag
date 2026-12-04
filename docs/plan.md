@@ -129,16 +129,16 @@ Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 control panel, F6 D1 + 
 
 ## Status (handoff)
 
-Updated 2026-12-04 Day 3 (watchdog + D3). Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
+Updated 2026-12-04 Day 3 (watchdog + D3, F5 panel). Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
 
 | Feature | Status | Evidence |
 |---|---|---|
-| F1 Guardrail Wallet | Done; risk profile added, testnet redeploy pending | 68 Foundry tests pass; owner-set `triggerHf` / `targetHf` (default 1.5 / 1.7) added 2026-12-03, not on testnet yet. Current testnet wallet `0xaEF2bE46d071Ba806c3Ed084C4E4C098BCFDc9C6` (contract 0.0.11713153) predates it |
+| F1 Guardrail Wallet | Done, on testnet with risk profile | 68 Foundry tests pass; owner-set `triggerHf` / `targetHf` (default 1.5 / 1.7). Testnet redeployed in a54228a: wallet `0x67e956c35BfF597ADf7964a40f44E38e5eFd81AD`, risk profile 1.5 / 1.7, HF 1.6 (read live by the F5 panel) |
 | F3 Position Rescue Actions | Contracts done, agent drives them | repay / supply via the agent verified on anvil; no testnet rescue tx yet |
 | F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate / news:inject verified on anvil; D1 and D3 verified on anvil; testnet only `sim:status` so far |
 | F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; follows the owner's onchain risk profile (getters detected once, values validated, `target_unreachable` alert); D1 passes with Balanced and Conservative (lowest HF 1.15, final 1.32, 7 LLM calls each); 82 agent tests pass |
 | F4 Decision Log & Auto-Pause | Logger + Watchdog done; D3 verified on anvil | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash. Watchdog (`watchdog/`, separate process + key, `INJECTION_POLICY` default `pause_if_healthy`): anvil D3 at HF 1.6 (Aggressive profile) paused 2s after the inject; mid-crash injection (incl. right after a rescue lifted HF above the trigger) alerted without pausing; D1 with the watchdog running: no false pause. Agent quarantines injected news before the LLM, source allowlist `NEWS_SOURCES_ALLOWED`. 20 watchdog tests, 86 agent tests. Testnet watchdog not run (key not provisioned) |
-| F5 Owner Control Panel | Day 3 | not started |
+| F5 Owner Control Panel | Built, read-only verified on testnet | `web/` (Vite + React + viem). Live HF / caps / risk profile / paused from the testnet wallet (one Multicall3 read via Hashio), decision feed + alerts from mirror node topic `0.0.11713404`, stale indicators, phone width 360px. Owner pause / unpause / risk profile: simulate verified against testnet, MetaMask send not tested (needs the owner key in a browser wallet) |
 | F7 ENS Agent Profile | Day 3, after F5 | not started |
 | F8 Paid Data (x402) | Last, only if time | not started |
 | README / FEEDBACK.md / video | Day 4 | not started |
@@ -152,8 +152,8 @@ Day 3 next:
 - D3 done on anvil (F6 table has the runs). The LLM never sees the injected line now: the agent quarantines it in code. Record healthy-HF D3 (pause) and mid-crash D3 (alert, rescue continues) for the video.
 - Uniswap integration lines for the README: `agent/src/uniswap.ts` (`uniswapPrice`, `divergence`) and the `UNISWAP INTEGRATION` block in `agent/src/index.ts` `tick()`.
 - Decide on demo caps: 40% crash ends at HF ~1.2-1.3 with current caps, not 1.5 (F2 spec). `seed` position growth fixed (restores 10 mWETH / 15k mUSDC every take, verified on anvil).
-- Agent reads the risk profile; the testnet wallet predates it, so the agent uses Balanced 1.5 / 1.7 there with one `risk_profile_unavailable` alert (seen on testnet topic seq 10) until the testnet redeploy.
-- Risk profile: redeploy contracts to testnet (owner keystore), then the agent reads `triggerHf()` / `targetHf()` from the wallet every tick instead of fixed config (F1 spec, presets there).
+- Agent reads the risk profile from the redeployed testnet wallet. The `risk_profile_unavailable` alert at topic seq 10 (and HCS seq 1-13 overall) is from the old wallet; the F5 feed shows the whole topic.
+- [ ] **TODO (owner): F5 owner flow on testnet.** Import the owner key into MetaMask, `pnpm --filter web dev`, connect, then Pause / Unpause and set a preset; check the tx links and that the agent picks up the new profile. Set `VITE_WATCHDOG_TOPIC_ID` in `web/.env` once the watchdog topic exists. Host the build (Cloudflare Pages / Vercel) for the submission link.
 - D2 rule bot baseline: rule logic exists (`PLANNER=rules`), side-by-side run not done.
 
 ## Open questions

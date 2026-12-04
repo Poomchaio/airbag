@@ -4,34 +4,45 @@
 
 ## Goal
 
-One page the owner (and anyone with the link) uses to see the agent think and act, and pull the brake.
+One page the owner (and anyone with the link) uses to see the agent think and act, pull the brake, and set how much risk the agent should tolerate.
 
 ## Sections
 
 | Section | Shows | Source |
 |---|---|---|
-| Position | HF (big number + chart), collateral, debt, liquidation price | Lending pool via JSON-RPC |
-| Live decisions | Feed of triggers, proposals, verdicts, actions with reasoning, link to HashScan | HCS topic via mirror node REST |
-| Guardrails | Per-token caps, daily budget used (progress bar), paused state, **Pause** button (owner signs via MetaMask) | Guardrail Wallet |
-| Identity (after F7) | ENS name, UAID, policy check per record (green/red + reason) | ENS Sepolia + Guardrail Wallet + HCS |
-| Books | x402 revenue vs cost, net, balance | HCS ledger |
-| Alerts | Toasts + list | Watchdog (F4) |
+| Position | HF (big number colored by the owner's risk profile + sparkline), collateral, debt, oracle price, liquidation price | Lending pool + oracle via JSON-RPC |
+| Live decisions | Feed of triggers, proposals, verdicts, actions with reasoning, signals, link to HashScan | HCS topic via mirror node REST |
+| Guardrails | Per-token caps (max per tx, daily cap), spent today (progress bar), paused state, risk profile, max slippage. Owner only: **Pause / Unpause** and the **risk profile** editor (owner signs via MetaMask) | Guardrail Wallet |
+| Alerts | Toasts + list for `alert` / `pause` / `blocked` messages; "watchdog stale" badge | Agent topic + watchdog topic (F4) |
+| Identity (after F7) | ENS name, UAID, policy check per record | Not built: add with F7 |
+| Books | x402 revenue vs cost, net, balance | Not built: add with F8 |
 
 ## Tech
 
-- Vite + React + viem (Hedera JSON-RPC relay + Sepolia for ENS).
-- Owner connects MetaMask on Hedera testnet (chain id 296).
+- Vite + React + viem in `web/`. Deps: react, react-dom, viem; dev: vite, @vitejs/plugin-react, typescript 6.0 (typescript-eslint does not support TS 7 yet), eslint, @eslint/js, typescript-eslint, eslint-plugin-react-hooks, globals, @types/react(-dom). No UI kit, state lib or chart lib (inline SVG sparkline).
+- Network: Hedera testnet (296), Hashio relay, testnet mirror node. Addresses imported from `contracts/deployments/296.json` at build time. Topic ids from env (`VITE_HCS_TOPIC_ID`, optional `VITE_WATCHDOG_TOPIC_ID`).
+- Chain reads: one Multicall3 `aggregate3` per poll (Multicall3 is at the canonical `0xcA11...CA11` on 296), every 8s. A failed read keeps the last good snapshot and shows "Stale: last update Xs ago". HF history for the sparkline is kept client-side while the page is open.
+- Liquidation price: mWETH price at which HF = 1 with the mUSDC price fixed, from pool `collateralOf` / `debtOf` and the pool's `currentLiquidationThreshold` (80%).
+- HF color: >= target green "Safe", trigger..target amber "Watch", < trigger red "Below trigger", < 1.1 critical. Label text as well as color.
+- Feed: mirror node `/api/v1/topics/<id>/messages`, first 50 newest, then only newer sequence numbers every 4s. Messages are decoded to known fields with checked types and rendered as text only (lint rule bans `dangerouslySetInnerHTML` / `innerHTML`): the log can carry attacker-influenced strings. Each message links to its HCS transaction on HashScan (consensus timestamp); `tx` links only when it is a 32-byte hex hash.
+- Watchdog stale: with `VITE_WATCHDOG_TOPIC_ID` set, the badge turns red when the newest `heartbeat` is older than 10 min (or none in the last 50 messages).
+- Owner: injected wallet (MetaMask). Controls render only when the connected account == `wallet.owner()`. On send: switch to 296 (add it if unknown), `simulateContract` first (a revert shows the decoded custom error, nothing is sent), then send, show the HashScan tx link and wait for the receipt.
+- Risk profile editor: presets Conservative 1.8 / 2.0, Balanced 1.5 / 1.7, Aggressive 1.3 / 1.4 (F1 spec), or custom inputs validated like the contract (1.2 <= trigger < target <= 3) before `setRiskProfile`.
 - Read-only mode without wallet, so anyone can open the link.
-- Host on a free tier (Cloudflare Pages / Vercel).
+- Host on a free tier (Cloudflare Pages / Vercel): `pnpm --filter web build`, serve `web/dist`.
 
 ## Acceptance criteria
 
-- [ ] Opens without wallet and shows live data
-- [ ] Owner can pause/unpause from UI
-- [ ] Decision feed updates within 10s of an HCS message
-- [ ] Every action row links to HashScan
-- [ ] Works at phone width
+- [x] Opens without wallet and shows live data (testnet 2026-12-04: HF 1.600, $30k / $15k, liq price $1,875, caps 500 / 2000 mUSDC and 1 / 3 mWETH, Balanced 1.5 / 1.7, 1% slippage)
+- [ ] Owner can pause/unpause from UI (simulation verified against testnet as the owner; the MetaMask send is untested)
+- [ ] Owner can change the risk profile from UI (same: `setRiskProfile` simulation passes on testnet, invalid input blocked in the form, reverts decode e.g. `InvalidRiskProfile(1, 2)`, `OwnableUnauthorizedAccount`, `ExpectedPause`; send untested)
+- [ ] Decision feed updates within 10s of an HCS message (4s poll of the mirror node; not timed against a fresh message, the testnet agent was not running)
+- [x] Every action row links to HashScan (every message links to its HCS transaction; wallet tx hashes link to the transaction)
+- [x] Works at phone width (360px, no horizontal scroll)
+- [x] Hashio failure keeps the last data and shows "Stale" (simulated 502s in the browser)
+- [x] "Watchdog stale" badge (checked with a topic that has no heartbeats)
 
 ## Out of scope
 
-- Auth, multi-user, settings editor (policy set via script).
+- Auth, multi-user.
+- Editing caps, allowlists, slippage or withdrawals: owner script (`cast` / Foundry). The risk profile IS editable here, so the owner can tune how early the agent acts.

@@ -102,7 +102,7 @@ Blocked actions revert. The agent logs the revert reason to HCS (F4), which trig
 - [x] When paused, all agent actions revert; watchdog can pause, cannot unpause
 - [x] Owner sets the risk profile (`triggerHf` < `targetHf`, within 1.2-3.0); agent, watchdog and others revert; default Balanced 1.5 / 1.7
 - [x] Foundry tests cover every line above
-- [x] Deployed on Hedera testnet, visible on HashScan (the current testnet wallet predates the risk profile; redeploy needed)
+- [x] Deployed on Hedera testnet, visible on HashScan (redeployed with the risk profile in a54228a: wallet `0x67e956c35BfF597ADf7964a40f44E38e5eFd81AD`)
 
 ## Out of scope
 

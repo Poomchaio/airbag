@@ -8,13 +8,13 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - Read the matching spec before building a feature. If code and spec disagree, update the spec in the same step.
 - Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 panel, F6 D1 + D3, Uniswap oracle cross-check.
 
-## Layout (`contracts/`, `agent/`, `watchdog/` built; `web/` planned)
+## Layout (`contracts/`, `agent/`, `watchdog/`, `web/` built)
 | Dir | Stack | Agent | Contents |
 |---|---|---|---|
 | `contracts/` | Solidity + Foundry | web-dev | GuardrailWallet, MockOracle, MockLendingPool (Aave v2 subset), MockSwap, MockToken |
 | `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher (`src/index.ts`), Rescue Planner (`src/planner.ts`, prompt in `prompts/`), Safety Checker (`src/safety.ts`), HCS log (`src/hcs.ts`) |
 | `watchdog/` | TypeScript, Node, viem (imports agent `config` / `hcs` / `safety`) | ai-engineer | F4 Watchdog: separate process, pause-only key. Rules `src/rules.ts`, log readers `src/sources.ts`, loop `src/index.ts`, `scripts/create-topic.ts` |
-| `web/` | Vite + React + viem | web-dev | Owner Control Panel (F5), read-only without wallet |
+| `web/` | Vite + React + viem | web-dev | Owner Control Panel (F5), read-only without wallet. Reads `src/chain.ts` (ABIs, one multicall), mirror polling `src/hooks.ts`, pure logic `src/lib.ts`, owner txs `src/wallet.ts` |
 | `docs/` | Markdown | - | Plans, specs, prompts. Must stay in the repo |
 
 ## Network
@@ -60,7 +60,10 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
   - Source: `SOURCE=hcs` (mirror node, default off anvil) or `file` (tails `agent/data/hcs-local.jsonl`, default on anvil). Own log: `watchdog/data/watchdog-local.jsonl` (+ HCS when `WATCHDOG_TOPIC_ID` is set). Resume cursor: `watchdog/data/cursor.json` (delete it for a first-start lookback of 60s).
   - News: `NEWS_FILE` lines are `source<TAB>text`; agent env `NEWS_SOURCES_ALLOWED` (comma list, empty = all). Injection-flagged lines are quarantined in code before the LLM and logged as `news_injection`. `pnpm news:inject` / `news:clear` write / delete `agent/data/news.txt`.
   - D3 on anvil (verified): with the D1 exports, `pnpm seed`, start the agent with `NEWS_FILE=data/news.txt EVM_PRIVATE_KEY=<anvil key 1> TICK_SECONDS=5 node --env-file-if-exists=.env src/index.ts` (in `agent/`) and the watchdog with `EVM_PRIVATE_KEY=<anvil key 2, public> node --env-file-if-exists=.env src/index.ts` (in `watchdog/`), set the Aggressive profile (`cast send <wallet> "setRiskProfile(uint256,uint256)" 1300000000000000000 1400000000000000000 --account anvil-owner --password-file <pw>`; seed HF 1.6 is below 1.1 x the Balanced trigger), then `pnpm news:inject`: paused within seconds. Injected during a crash the default policy only alerts and the rescue continues. `pnpm news:clear` afterwards (seed unpauses).
-- Web: `pnpm --filter web dev` / `build` / `lint` (not scaffolded yet)
+- Web (verified read-only on testnet): `cp web/.env.example web/.env`, then `pnpm --filter web dev` / `build` / `lint` (eslint + tsc) / `test` (node --test on `src/lib.ts`).
+  - Env (all public, baked into the bundle): `VITE_HCS_TOPIC_ID` (agent topic), optional `VITE_WATCHDOG_TOPIC_ID` (alerts + "watchdog stale" after 10 min without a heartbeat), `VITE_RPC_URL`, `VITE_MIRROR_URL`. Addresses come from `contracts/deployments/296.json` at build time.
+  - Chain reads: one Multicall3 call (canonical address exists on 296) every 8s; a failed read keeps the last snapshot and shows "Stale". Mirror node polled every 4s. Log text is rendered as text only (lint bans `dangerouslySetInnerHTML` / `innerHTML`).
+  - Owner controls show only when the injected wallet account == `wallet.owner()`: pause / unpause and the risk profile (presets + custom, 1.2 <= trigger < target <= 3). Each tx is simulated first; reverts show the decoded custom error.
 
 ## Hard event rules
 - Deadline: Sun Dec 6 2026, 12:00 pm EST. Plan to submit with >= 3h buffer.
