@@ -21,3 +21,6 @@ coverage/
 
 # agent runtime data (full reasoning files, local HCS mirror)
 agent/data/
+
+# watchdog runtime data (local alert/pause mirror)
+watchdog/data/
