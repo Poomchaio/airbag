@@ -147,6 +147,18 @@ pnpm contracts:test                         # Foundry tests
 pnpm --filter agent test && pnpm --filter watchdog test && pnpm --filter web test
 ```
 
+### One command
+
+```bash
+pnpm demo d1     # crash: agent rescues, twin liquidated, wallet not; prints PASS / FAIL per check
+pnpm demo d3     # news injection: watchdog pauses the wallet
+pnpm demo all    # d1 then d3
+pnpm demo d2     # rule bot vs LLM agent table (~16 min)
+pnpm demo up     # anvil + agent + watchdog running for manual play; Ctrl-C stops all
+```
+
+`contracts/script/demo.sh` starts its own anvil on 8545 (refuses a busy port unless `DEMO_REUSE_ANVIL=1`), deploys, seeds and stops everything on exit. It signs only with anvil's public accounts, through throwaway keystores in `contracts/.demo-keystores` (gitignored). Without a `GROQ_API_KEY` / `GEMINI_API_KEY` in `agent/.env` the agent falls back to rule logic. The steps below do the same by hand.
+
 ### 1. Keystores for anvil's public keys
 
 Owner and liquidator always sign from encrypted Foundry keystores. For local runs, import anvil's well-known keys 0 and 3 into throwaway keystores:
