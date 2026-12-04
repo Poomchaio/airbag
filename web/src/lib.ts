@@ -195,6 +195,7 @@ export function decodePoolLog(l: unknown): PoolEvent | null {
  * fall between gte:X+1 windows): callers dedupe with `eventKey`.
  */
 export function logWindows(fromS: number, toS: number, maxS = MIRROR_LOG_WINDOW_S): [number, number][] {
+  if (fromS > toS) return []; // client clock behind the deploy block right after a deploy
   const out: [number, number][] = [];
   for (let a = Math.floor(fromS); ; ) {
     const b = Math.min(Math.ceil(toS), a + maxS);

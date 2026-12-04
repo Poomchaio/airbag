@@ -155,8 +155,9 @@ export function useLiquidations(deployedAt: number | undefined) {
     try {
       const events = new Map<string, PoolEvent>(); // windows overlap by one second: dedupe by tx + log index
       let truncated = false;
-      for (const [from, to] of logWindows(deployedAt / 1000, Date.now() / 1000)) {
-        let url: string | undefined = `${MIRROR_URL}/api/v1/contracts/${dep.pool}/results/logs?topic0=${LIQUIDATION_TOPIC0}&topic0=${BORROW_TOPIC0}&timestamp=gte:${from}&timestamp=lte:${to}&order=asc&limit=100`;
+      // Newest window first, newest log first: if the page cap is hit, the oldest events are the ones dropped.
+      for (const [from, to] of logWindows(deployedAt / 1000, Date.now() / 1000).reverse()) {
+        let url: string | undefined = `${MIRROR_URL}/api/v1/contracts/${dep.pool}/results/logs?topic0=${LIQUIDATION_TOPIC0}&topic0=${BORROW_TOPIC0}&timestamp=gte:${from}&timestamp=lte:${to}&order=desc&limit=100`;
         for (let page = 0; url; page++) {
           if (page === MAX_LOG_PAGES) {
             truncated = true;

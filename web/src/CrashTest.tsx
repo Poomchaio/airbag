@@ -168,7 +168,7 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
 /** One persistent live region per column: only its children change, so screen readers announce every update. */
 function LiquidateStatus({ tx, guarded }: { tx: LiquidateState; guarded: boolean }) {
   return (
-    <div role="status" className="liq-status">
+    <div role="status">
       <StatusBody tx={tx} guarded={guarded} />
     </div>
   );

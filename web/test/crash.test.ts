@@ -16,7 +16,7 @@ const realLog = {
   timestamp: "1796397815.467328934",
   index: 6,
 };
-// Real mirror-node Borrow log of the twin's seed (tx 0x841a...).
+// Borrow log shaped like the mirror's (the twin's seed borrow; tx hash and data are placeholders).
 const realBorrow = {
   topics: [BORROW_TOPIC0, "0x0000000000000000000000009091f4aaf0f162f73fc155af263d2f7faf017eec", "0x0000000000000000000000005de86640248ffd7f48ff5859ab7970ced832cf5e"],
   data: "0x" + "00".repeat(32),
@@ -85,6 +85,7 @@ test("liquidationsFor: a seed rebuild (later Borrow) clears the badge; older liq
 test("logWindows: mirror-sized 7-day windows that share their boundary second", () => {
   assert.deepEqual(logWindows(100, 200), [[100, 200]]);
   assert.deepEqual(logWindows(100.7, 200.2), [[100, 201]]); // whole seconds, covering both ends
+  assert.deepEqual(logWindows(200, 100), []); // client clock behind the deploy block
   const w = logWindows(0, 3 * MIRROR_LOG_WINDOW_S);
   assert.equal(w.length, 3);
   assert.equal(w[0][0], 0);
