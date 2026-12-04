@@ -77,8 +77,9 @@ case "${1:-status}" in
     send_as "$OWNER_ACCOUNT" "$ORACLE" "setPrice(address,uint256)" "$USDC" 100000000
     status ;;
   seed)
-    forge script script/Seed.s.sol --rpc-url "$RPC_URL" --broadcast \
-      --account "$OWNER_ACCOUNT" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS | grep -E "HF|idle|risk|Error|rror" || true
+    out=$(forge script script/Seed.s.sol --rpc-url "$RPC_URL" --broadcast \
+      --account "$OWNER_ACCOUNT" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS 2>&1) || { echo "$out" >&2; echo "seed failed" >&2; exit 1; }
+    grep -E "HF|idle|risk|Error|rror" <<<"$out" || true
     status ;;
   liquidate)
     user=${2:-$UNGUARDED}
