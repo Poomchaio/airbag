@@ -21,7 +21,7 @@ const sink = config.hcsSink ?? (chain.chainId === 31337 ? "file" : "hcs");
 const log = makeLogger({ agent: sink === "hcs" ? config.hederaAccountId! : chain.agentAddress, sink, topicId: config.hcsTopicId, accountId: config.hederaAccountId, key: config.hederaKey });
 const known = knownAddresses(chain.dep, [chain.agentAddress]);
 // F7: live ENS profile. Best effort on its own queue: never awaited by a tick or a rescue; one alert per failure streak.
-const ens = config.ensName && config.evmKey && chain.chainId !== 31337
+const ens = config.ensName && config.evmKey && chain.chainId !== 31337 && !PLAN_ONCE
   ? makeEnsUpdater({ name: config.ensName, rpcUrl: config.ensRpcUrl, key: config.evmKey, onError: (e) => log("alert", { detail: `ens_update_failed: ${safeErr(e)}` }), onOk: (r, tx) => console.log(`[ens] ${Object.keys(r).join(", ")} -> ${tx}`) })
   : undefined;
 console.log(`airbag agent: chain ${chain.chainId}, wallet ${chain.dep.wallet}, signer ${chain.agentAddress}, planner ${config.planner}, log sink ${sink}${sink === "hcs" ? ` topic ${config.hcsTopicId}` : ""}`);
@@ -305,6 +305,5 @@ while (!stopping) {
   if (PLAN_ONCE) break;
   for (let i = 0; i < config.tickSeconds * 10 && !stopping; i++) await new Promise((r) => setTimeout(r, 100));
 }
-await ens?.flush();
-await log.flush();
+await Promise.all([log.flush(), ens?.flush()]); // the HCS audit log never waits on a Sepolia receipt
 console.log("agent stopped");

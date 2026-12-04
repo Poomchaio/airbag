@@ -39,19 +39,35 @@ export function changed(want: AgentRecords, known: AgentRecords): AgentRecords {
 export type EnsUpdater = { update: (r: AgentRecords) => void; flush: () => Promise<void> };
 
 /**
- * Serial, coalescing writer: while a tx is in flight, newer wants replace older ones, so a burst of actions costs one
- * tx. Reads the current values once at first use so a restart does not rewrite an unchanged status.
+ * Serial, coalescing writer: at most one sync runs and at most one more waits; newer wants merge into that waiting
+ * one, so a burst (or an outage backlog) costs one tx. Reads the current values once at first use so a restart does
+ * not rewrite an unchanged status. Never throws: a bad name or a throwing onError disables or skips, never crashes.
  */
 export function makeEnsUpdater(opts: { name: string; rpcUrl: string; key: Hex; onError: (e: unknown) => void; onOk?: (r: AgentRecords, tx: Hex) => void }): EnsUpdater {
-  const account = privateKeyToAccount(opts.key);
+  const report = (e: unknown) => {
+    try {
+      opts.onError(e);
+    } catch (err) {
+      console.error("[ens] onError threw:", err);
+    }
+  };
+  let name: string;
+  let account: ReturnType<typeof privateKeyToAccount>;
+  try {
+    name = normalize(opts.name);
+    account = privateKeyToAccount(opts.key);
+  } catch (e) {
+    report(new Error(`ENS updates disabled: ${(e as Error).message.split("\n")[0]}`));
+    return { update: () => {}, flush: async () => {} };
+  }
   const pub = createPublicClient({ chain: sepolia, transport: http(opts.rpcUrl, { timeout: 20_000 }) });
   const wallet = createWalletClient({ account, chain: sepolia, transport: http(opts.rpcUrl, { timeout: 20_000 }) });
-  const name = normalize(opts.name);
   const dns = dnsName(name);
   let resolver: Address | undefined;
   let known: AgentRecords | undefined;
   let want: AgentRecords = {};
   let failing = false; // alert once per failure streak, not every action
+  let waiting = false; // a sync is queued and has not started yet
   let queue = Promise.resolve();
 
   async function sync() {
@@ -78,16 +94,21 @@ export function makeEnsUpdater(opts: { name: string; rpcUrl: string; key: Hex; o
   return {
     update(r) {
       want = { ...want, ...r };
-      queue = queue.then(() =>
-        sync().then(
+      if (waiting) return; // the queued sync will read the merged `want`
+      waiting = true;
+      queue = queue
+        .then(() => {
+          waiting = false;
+          return sync();
+        })
+        .then(
           () => void (failing = false),
           (e: unknown) => {
             known = undefined; // re-read before the next attempt
-            if (!failing) opts.onError(e);
+            if (!failing) report(e);
             failing = true;
           },
-        ),
-      );
+        );
     },
     flush: () => queue,
   };
