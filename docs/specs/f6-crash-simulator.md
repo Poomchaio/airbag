@@ -43,7 +43,7 @@ export OWNER_ACCOUNT=anvil-owner LIQUIDATOR_ACCOUNT=anvil-liquidator KEYSTORE_PA
 EVM_PRIVATE_KEY=<anvil key 1, public> pnpm d2          # rules then llm, ~16 min; `pnpm d2 llm` for one mode
 ```
 
-`contracts/script/d2.sh` refuses any chain but 31337 and requires `EVM_PRIVATE_KEY`. Per mode: `seed`, risk profile 1.5 / 1.8, agent (`PLANNER=<mode>`, `TICK_SECONDS=5`, file sink, own `DATA_DIR=agent/data/d2/<mode>` so no cooldown carries over), 20s baseline, `price:wick` (15%, 30s), 60s settle, `price:crash` (40%, 4 x 30s), liquidation attempt on the wallet 20s after the last step, 240s for rescues, stop. HF sampled every 1s. Writes `agent/data/d2/results.md` (gitignored) and per-mode logs. Knobs: `WICK_PCT`, `WICK_SECONDS`, `CRASH_PCT`, `SETTLE_SECONDS`, `AFTER_CRASH_SECONDS`.
+`contracts/script/d2.sh` refuses any chain but 31337, needs `EVM_PRIVATE_KEY`, `OWNER_ACCOUNT`, `LIQUIDATOR_ACCOUNT` and `KEYSTORE_PASSWORD_FILE` (password prompts would skew the timing), and refuses to start while another agent / watchdog runs. On exit, also on abort or Ctrl-C, it stops the agent and HF sampler and restores the owner's previous risk profile. The "wick" counters cover the drop through the settle period, up to the crash start. Per mode: `seed`, risk profile 1.5 / 1.8, agent (`PLANNER=<mode>`, `TICK_SECONDS=5`, file sink, own `DATA_DIR=agent/data/d2/<mode>` so no cooldown carries over), 20s baseline, `price:wick` (15%, 30s), 60s settle, `price:crash` (40%, 4 x 30s), liquidation attempt on the wallet 20s after the last step, 240s for rescues, stop. HF sampled every 1s. Writes `agent/data/d2/results.md` (gitignored) and per-mode logs. Knobs: `WICK_PCT`, `WICK_SECONDS`, `CRASH_PCT`, `SETTLE_SECONDS`, `AFTER_CRASH_SECONDS`.
 
 ### Results (anvil, 2026-12-04, Deploy.s.sol caps, Groq `openai/gpt-oss-120b`)
 
@@ -61,6 +61,18 @@ Read honestly:
 - Crash: the agent acted on the first 10% step (HF 1.584, above the 1.5 trigger, citing the oracle divergence), the rule bot waited until HF 1.232. Agent lowest HF 1.192 vs 1.152, final 1.317 vs 1.304: slightly safer, not by much, because the daily caps bound both to the same ~1.3 end state.
 - Cost: the agent used one more tx (+15% gas) and 125 mUSDC more cap. Supply keeps value in the position, so no "fees" in the mock beyond gas.
 - Neither got near liquidation; the emergency floor never fired.
+
+### Long wick: 90s (anvil, 2026-12-04, `WICK_SECONDS=90 pnpm d2`)
+
+Same setup, but the wick lasts 90s (longer than the 60s planner interval and cooldown), so each planner gets a second decision before the price returns.
+
+| Planner | Actions on wick | Cap spent on wick | First crash action | Cap spent total | Actions total | Gas (agent txs) | Lowest HF | Final HF | Liquidated | LLM calls | Rejected | Log msgs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| rules | 2 | 0 mUSDC / 2 mWETH | repay at HF 1.344 | 1875 mUSDC / 2 mWETH | 7 | 653098 | 1.192 | 1.317 | no | 0 | 0 | 34 |
+| llm | 2 | 500 mUSDC / 1 mWETH | repay at HF 1.6386 | 1937.5 mUSDC / 2 mWETH | 8 | 736029 | 1.234 | 1.323 | no | 8 (0 fell back to rules) | 0 | 35 |
+
+- The agent did not hold on the long wick either. It acted twice (supply 1 mWETH at HF 1.36, then repay 500 mUSDC at HF 1.496), and the rule bot acted twice too (supply 1 mWETH twice). Both of the agent's wick calls came while the price was still down. A longer wick does not give the planner a "recovering" view: the planner only runs on triggers, and once the price returns HF is above the trigger, so nothing calls it. The prompt's "recovering wick -> hold" rule can only fire on a partial recovery that leaves a trigger active.
+- The agent spent more cap on the wick (500 mUSDC + 1 mWETH vs 2 mWETH) and acted on the first crash step again (HF 1.639, above the trigger, citing the oracle divergence). It ended slightly safer (lowest HF 1.234 vs 1.192, final 1.323 vs 1.317) for one more tx (+13% gas) and 62.5 mUSDC more cap.
 
 ## Acceptance criteria
 
