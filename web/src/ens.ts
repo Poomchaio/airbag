@@ -70,7 +70,7 @@ export function ensErrorText(e: unknown): string {
 }
 
 const mirrorJson = async (path: string) => {
-  const res = await fetch(`${MIRROR_URL}/api/v1/${path}`);
+  const res = await fetch(`${MIRROR_URL}/api/v1/${path}`, { signal: AbortSignal.timeout(15_000) });
   if (res.status === 404) throw new Error("not found on the mirror node");
   if (!res.ok) throw new Error(`mirror node HTTP ${res.status}`);
   return res.json();
@@ -170,6 +170,7 @@ export async function readIdentityFacts(plan: { wallet?: string; account?: strin
       if (pol?.status !== "success" || sym?.status !== "success" || dec?.status !== "success") return void (tokens[t] = { ok: false, error: "token or policy not readable" });
       const [maxPerTx, dailyCap] = pol.result as readonly [bigint, bigint];
       const d = Number(dec.result);
+      if (!Number.isInteger(d) || d < 0 || d > 36) return void (tokens[t] = { ok: false, error: "token decimals out of range" }); // hostile decimals must not stall formatting
       tokens[t] = { ok: true, symbol: String(sym.result), maxPerTx: formatUnits(maxPerTx, d), dailyCap: formatUnits(dailyCap, d) };
     });
   }

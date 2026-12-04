@@ -57,18 +57,36 @@ export function canonDecimal(s: string): string | null {
 }
 
 const pad32 = (a: string) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+const nonZeroAddr = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a) && BigInt(a) !== 0n;
+/** Hex-char offsets (after "0x", word-aligned to bytes) where `word` occurs in `code`. */
+function offsets(code: string, word: string): number[] {
+  const out: number[] = [];
+  for (let i = code.indexOf(word, 2); i !== -1; i = code.indexOf(word, i + 1)) if (i % 2 === 0) out.push(i);
+  return out;
+}
 /**
  * GuardrailWallet's only immutables are `agent` and `watchdog`; solc inlines each as a 32-byte word in the runtime
- * code (5 and 3 references in this build), so two deploys of the same build differ only there. Zero those words with
- * each contract's own agent() / watchdog() values, then compare. A stub that merely answers the same getters differs.
+ * code (5 and 3 references in this build), so two deploys of the same build differ only there. Compared by POSITION:
+ * the slot offsets come from the trusted reference (where its own agent / watchdog words sit); the candidate must
+ * carry its agent() word in every agent slot, its watchdog() word in every watchdog slot, and be byte-identical
+ * everywhere else. So a crafted code cannot swap or zero slots while its getters report other values.
  */
 export function sameWalletCode(ref: { code: string; agent: string; watchdog: string }, cand: { code: string; agent: string; watchdog: string }): boolean {
-  const mask = (c: { code: string; agent: string; watchdog: string }) => {
-    let x = c.code.toLowerCase();
-    for (const a of [c.agent, c.watchdog]) if (/^0x[0-9a-f]{40}$/i.test(a) && BigInt(a) !== 0n) x = x.split(pad32(a)).join("0".repeat(64));
-    return x;
+  if (![ref.agent, ref.watchdog, cand.agent, cand.watchdog].every(nonZeroAddr)) return false;
+  if (ref.agent.toLowerCase() === ref.watchdog.toLowerCase() || cand.agent.toLowerCase() === cand.watchdog.toLowerCase()) return false;
+  const r = ref.code.toLowerCase();
+  const c = cand.code.toLowerCase();
+  if (r.length <= 2 || c.length !== r.length) return false;
+  const agentAt = offsets(r, pad32(ref.agent));
+  const watchdogAt = offsets(r, pad32(ref.watchdog));
+  if (!agentAt.length || !watchdogAt.length) return false;
+  let expected = r;
+  const put = (at: number[], word: string) => {
+    for (const i of at) expected = expected.slice(0, i) + word + expected.slice(i + 64);
   };
-  return ref.code.length > 2 && cand.code.length === ref.code.length && mask(ref) === mask(cand);
+  put(agentAt, pad32(cand.agent));
+  put(watchdogAt, pad32(cand.watchdog));
+  return expected === c;
 }
 
 /** Inputs the Hedera reads need, taken from the records only (no deployment file). */

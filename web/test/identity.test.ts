@@ -110,14 +110,24 @@ test("an authentic wallet that is not this panel's deployment is flagged", () =>
   assert.equal(byKey(checkIdentity(records(), facts())).deployment, undefined);
 });
 
-test("sameWalletCode masks only the agent / watchdog immutables", () => {
+test("sameWalletCode compares the immutable slots by position", () => {
   const w = (a: string) => `000000000000000000000000${a.slice(2).toLowerCase()}`;
   const A1 = "0x00000000000000000000000000000000000000a1", D1 = "0x00000000000000000000000000000000000000d1";
   const A2 = "0x00000000000000000000000000000000000000a2", D2 = "0x00000000000000000000000000000000000000d2";
-  const build = (a: string, d: string, body = "6080") => `0x${body}7f${w(a)}5b7f${w(d)}7f${w(a)}00`;
-  assert.ok(sameWalletCode({ code: build(A1, D1), agent: A1, watchdog: D1 }, { code: build(A2, D2), agent: A2, watchdog: D2 }));
-  assert.ok(!sameWalletCode({ code: build(A1, D1), agent: A1, watchdog: D1 }, { code: build(A2, D2, "6081"), agent: A2, watchdog: D2 })); // other code
-  assert.ok(!sameWalletCode({ code: build(A1, D1), agent: A1, watchdog: D1 }, { code: build(A2, D2), agent: A1, watchdog: D2 })); // getters lie
+  const ZERO = "0x0000000000000000000000000000000000000000";
+  // agent slots at 1 and 3, watchdog slot at 2 (like the real 5 + 3 layout, smaller)
+  const build = (s1: string, s2: string, s3: string, body = "6080") => `0x${body}7f${w(s1)}5b7f${w(s2)}7f${w(s3)}00`;
+  const ref = { code: build(A1, D1, A1), agent: A1, watchdog: D1 };
+  assert.ok(sameWalletCode(ref, { code: build(A2, D2, A2), agent: A2, watchdog: D2 })); // another deploy of the same build
+  assert.ok(!sameWalletCode(ref, { code: build(A2, D2, A2, "6081"), agent: A2, watchdog: D2 })); // other code
+  assert.ok(!sameWalletCode(ref, { code: build(A2, D2, A2), agent: A1, watchdog: D2 })); // getter lies about the slot
+  // swapped slots: agent() reports A2 but an agent-permission slot holds the watchdog key D2
+  assert.ok(!sameWalletCode(ref, { code: build(A2, D2, D2), agent: A2, watchdog: D2 }));
+  assert.ok(!sameWalletCode(ref, { code: build(D2, A2, A2), agent: A2, watchdog: D2 }));
+  // zeroed slots: zero is never accepted, in a slot or from a getter
+  assert.ok(!sameWalletCode(ref, { code: build(A2, ZERO, A2), agent: A2, watchdog: D2 }));
+  assert.ok(!sameWalletCode(ref, { code: build(A2, ZERO, A2), agent: A2, watchdog: ZERO }));
+  assert.ok(!sameWalletCode(ref, { code: build(ZERO, D2, ZERO), agent: ZERO, watchdog: D2 }));
   assert.ok(!sameWalletCode({ code: "0x", agent: A1, watchdog: D1 }, { code: "0x", agent: A1, watchdog: D1 })); // no code
 });
 
