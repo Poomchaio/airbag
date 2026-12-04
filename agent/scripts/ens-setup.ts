@@ -194,11 +194,22 @@ if (!live || (await read<Address>(userRegistry, abi.registry, "findOwner", ["gua
 }
 // 5. Agent may write status / lastAction only (per-key EAC grant), and the owner records stay current.
 const resolverLive = !DRY || (await code(resolver));
+const eac = parseAbi([
+  "function revokeRoles(uint256 resource, uint256 roleBitmap, address account) returns (bool)",
+  "function getAssigneeCount(uint256 resource, uint256 roleBitmap) view returns (uint256 counts, uint256 mask)",
+]);
+// Previous agent keys (after a key rotation) to strip of their status / lastAction grant: ENS_REVOKE_AGENTS=0x..,0x..
+const revokeFrom = (env.ENS_REVOKE_AGENTS ?? "").split(",").map((a) => a.trim()).filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a) && a.toLowerCase() !== agent.toLowerCase()) as Address[];
 const grants: Hex[] = [];
+const revokes: Hex[] = [];
 for (const key of AGENT_KEYS) {
   // EAC resource of a per-key grant = uint256(keccak256(bytes(key))) (PermissionedResolver.decodeSetter; confirmed on the fork).
-  const has = resolverLive && (await read<boolean>(resolver, resolverAbi, "hasRoles", [BigInt(keccak256(toHex(key))), ROLE_SET_TEXT, agent]));
+  const res = BigInt(keccak256(toHex(key)));
+  const has = resolverLive && (await read<boolean>(resolver, resolverAbi, "hasRoles", [res, ROLE_SET_TEXT, agent]));
   if (!has) grants.push(encodeFunctionData({ abi: resolverAbi, functionName: "grantSetterRoles", args: [setText(key, ""), agent] }));
+  for (const old of revokeFrom)
+    if (resolverLive && (await read<boolean>(resolver, resolverAbi, "hasRoles", [res, ROLE_SET_TEXT, old])))
+      revokes.push(encodeFunctionData({ abi: eac, functionName: "revokeRoles", args: [res, ROLE_SET_TEXT, old] }));
 }
 const stale: Hex[] = [];
 if (resolverLive && (await code(resolver)))
@@ -206,8 +217,19 @@ if (resolverLive && (await code(resolver)))
     const cur = await read<Hex>(resolver, resolverAbi, "resolve", [dns, encodeFunctionData({ abi: resolverAbi, functionName: "text", args: [node, k] })]);
     if ((cur === "0x" ? "" : decodeFunctionResult({ abi: resolverAbi, functionName: "text", data: cur })) !== v) stale.push(setText(k, v));
   }
-if (grants.length || stale.length)
-  send([grants.length ? `grant the agent ${AGENT_KEYS.join(" + ")}` : "", stale.length ? `update ${stale.length} owner record(s)` : ""].filter(Boolean).join("; "), resolver, encodeFunctionData({ abi: resolverAbi, functionName: "multicall", args: [[...grants, ...stale]] }));
+if (grants.length || revokes.length || stale.length) {
+  const what = [grants.length ? `grant the agent ${AGENT_KEYS.join(" + ")}` : "", revokes.length ? `revoke ${revokes.length} old agent grant(s)` : "", stale.length ? `update ${stale.length} owner record(s)` : ""];
+  send(what.filter(Boolean).join("; "), resolver, encodeFunctionData({ abi: resolverAbi, functionName: "multicall", args: [[...grants, ...revokes, ...stale]] }));
+}
+
+// Grants cannot be enumerated onchain, so count them: more than the agent's one means an old key still holds it.
+if (!DRY)
+  for (const key of AGENT_KEYS) {
+    const res = BigInt(keccak256(toHex(key)));
+    const [counts] = await read<[bigint, bigint]>(resolver, eac, "getAssigneeCount", [res, ROLE_SET_TEXT]);
+    const n = Number((counts >> 4n) & 0xfn); // ROLE_SET_TEXT is nybble 1
+    if (n > 1) console.warn(`WARNING: ${n} accounts may write "${key}" (expected 1, the agent). Rerun with ENS_REVOKE_AGENTS=<old agent address> to revoke.`);
+  }
 
 console.log(`\n${sent ? `${sent} owner tx${sent > 1 ? "s" : ""} ${DRY ? "planned" : "sent"}` : "nothing to do"}.`);
 if (!DRY) {
