@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkIdentity, parseLastAction, parsePolicy, readPlan, type Facts, type Records } from "../src/identity.ts";
+import { canonDecimal, checkIdentity, parseLastAction, parsePolicy, readPlan, sameWalletCode, type Facts, type Records } from "../src/identity.ts";
 
 const USDC = "0x9091F4Aaf0f162f73fC155Af263d2F7Faf017Eec";
 const WETH = "0x63c6cC67be04054DfBfdB39680B8fEe25a1579BE";
@@ -20,14 +20,15 @@ const records = (over: Records = {}): Records => ({
   ...over,
 });
 const facts = (over: Partial<Facts> = {}): Facts => ({
-  wallet: { ok: true, agent: AGENT.toLowerCase(), paused: false },
+  wallet: { ok: true, agent: AGENT.toLowerCase(), paused: false, code: "match" },
   account: { ok: true, evm: AGENT.toLowerCase() },
   topic: { ok: true, payers: ["0.0.11693533", "0.0.11693533"], newestMs: 0 },
   tokens: {
     [USDC.toLowerCase()]: { ok: true, symbol: "mUSDC", maxPerTx: "500", dailyCap: "2000" },
     [WETH.toLowerCase()]: { ok: true, symbol: "mWETH", maxPerTx: "1", dailyCap: "3" },
   },
-  tx: { ok: true, success: true, from: AGENT, to: WALLET.toLowerCase(), kinds: ["REPAY"] },
+  tx: { ok: true, success: true, from: AGENT, to: WALLET.toLowerCase(), events: [{ kind: "REPAY", token: USDC.toLowerCase() }] },
+  panelWallet: WALLET,
   ...over,
 });
 const byKey = (rows: ReturnType<typeof checkIdentity>) => Object.fromEntries(rows.map((r) => [r.key, r]));
@@ -49,7 +50,7 @@ test("an edited record turns its row red with the reason", () => {
 
 test("status follows wallet.paused()", () => {
   assert.equal(byKey(checkIdentity(records({ status: "paused" }), facts()))["status"].reason, "Record says paused, the wallet is active.");
-  assert.equal(byKey(checkIdentity(records({ status: "paused" }), facts({ wallet: { ok: true, agent: AGENT, paused: true } })))["status"].state, "ok");
+  assert.equal(byKey(checkIdentity(records({ status: "paused" }), facts({ wallet: { ok: true, agent: AGENT, paused: true, code: "match" } })))["status"].state, "ok");
   assert.equal(byKey(checkIdentity(records({ status: "sleeping" }), facts()))["status"].state, "bad");
 });
 
@@ -63,9 +64,12 @@ test("hedera.account must be the wallet's agent; topic messages must be paid by 
 
 test("lastAction: tx by the agent to the wallet with the matching event", () => {
   assert.equal(byKey(checkIdentity(records({ lastAction: "none" }), facts()))["lastAction"].state, "info");
-  const wrongKind = facts({ tx: { ok: true, success: true, from: AGENT, to: WALLET, kinds: ["SUPPLY"] } });
-  assert.equal(byKey(checkIdentity(records(), wrongKind))["lastAction"].reason, "No REPAY event from the wallet in this tx.");
-  const otherSender = facts({ tx: { ok: true, success: true, from: WALLET, to: WALLET, kinds: ["REPAY"] } });
+  const wrongKind = facts({ tx: { ok: true, success: true, from: AGENT, to: WALLET, events: [{ kind: "SUPPLY", token: USDC }] } });
+  assert.equal(byKey(checkIdentity(records(), wrongKind))["lastAction"].reason, "No REPAY event for mUSDC from the wallet in this tx.");
+  const wrongToken = facts({ tx: { ok: true, success: true, from: AGENT, to: WALLET, events: [{ kind: "REPAY", token: WETH }] } });
+  assert.equal(byKey(checkIdentity(records(), wrongToken))["lastAction"].state, "bad");
+  assert.equal(byKey(checkIdentity(records({ lastAction: `repay 1 mDAI @ ${TX}` }), facts()))["lastAction"].reason, "mDAI is not a token in policy.*.");
+  const otherSender = facts({ tx: { ok: true, success: true, from: WALLET, to: WALLET, events: [{ kind: "REPAY", token: USDC }] } });
   assert.equal(byKey(checkIdentity(records(), otherSender))["lastAction"].state, "bad");
   assert.equal(byKey(checkIdentity(records(), facts({ tx: { ok: false, error: "tx not found on Hedera testnet" } })))["lastAction"].reason, "tx not found on Hedera testnet");
 });
@@ -77,6 +81,9 @@ test("missing / malformed records and unreadable wallet are red, unread facts ar
   assert.equal(byKey(checkIdentity(records(), facts({ wallet: { ok: false, error: "RPC unreachable" } })))["hedera.wallet"].state, "bad");
   const waiting = checkIdentity(records(), { wallet: undefined, account: undefined, topic: undefined, tokens: {}, tx: undefined });
   assert.ok(waiting.filter((r) => r.key !== "description").every((r) => r.state === "wait"));
+  // A missing / invalid wallet never leaves the wallet-derived rows stuck on "checking".
+  const noWallet = checkIdentity(records({ "hedera.wallet": "" }), { wallet: undefined, account: undefined, topic: undefined, tokens: {}, tx: undefined });
+  for (const r of noWallet.filter((r) => ["hedera.account", "policy.maxPerTx", "status", "lastAction"].includes(r.key))) assert.equal(r.state, "bad", r.key);
 });
 
 test("parsers and the read plan take everything from the records", () => {
@@ -88,4 +95,37 @@ test("parsers and the read plan take everything from the records", () => {
   const plan = readPlan(records());
   assert.deepEqual(plan, { wallet: WALLET, account: "0.0.11693533", topic: "0.0.11713404", tokens: [USDC.toLowerCase(), WETH.toLowerCase()], tx: TX });
   assert.deepEqual(readPlan({ "hedera.wallet": "nope" }).wallet, undefined);
+});
+
+test("a stub that answers the same getters is not a Guardrail Wallet: wallet and every wallet-derived row are red", () => {
+  const rows = byKey(checkIdentity(records(), facts({ wallet: { ok: true, agent: AGENT, paused: false, code: "mismatch" } })));
+  assert.equal(rows["hedera.wallet"].reason, "Contract code differs from GuardrailWallet: not an authentic Guardrail Wallet.");
+  for (const k of ["hedera.account", "policy.maxPerTx", "policy.dailyCap", "status", "lastAction"]) assert.equal(rows[k].state, "bad", k);
+});
+
+test("an authentic wallet that is not this panel's deployment is flagged", () => {
+  const rows = byKey(checkIdentity(records(), facts({ panelWallet: "0x0000000000000000000000000000000000000001" })));
+  assert.equal(rows.deployment.state, "warn");
+  assert.equal(rows["hedera.wallet"].state, "ok");
+  assert.equal(byKey(checkIdentity(records(), facts())).deployment, undefined);
+});
+
+test("sameWalletCode masks only the agent / watchdog immutables", () => {
+  const w = (a: string) => `000000000000000000000000${a.slice(2).toLowerCase()}`;
+  const A1 = "0x00000000000000000000000000000000000000a1", D1 = "0x00000000000000000000000000000000000000d1";
+  const A2 = "0x00000000000000000000000000000000000000a2", D2 = "0x00000000000000000000000000000000000000d2";
+  const build = (a: string, d: string, body = "6080") => `0x${body}7f${w(a)}5b7f${w(d)}7f${w(a)}00`;
+  assert.ok(sameWalletCode({ code: build(A1, D1), agent: A1, watchdog: D1 }, { code: build(A2, D2), agent: A2, watchdog: D2 }));
+  assert.ok(!sameWalletCode({ code: build(A1, D1), agent: A1, watchdog: D1 }, { code: build(A2, D2, "6081"), agent: A2, watchdog: D2 })); // other code
+  assert.ok(!sameWalletCode({ code: build(A1, D1), agent: A1, watchdog: D1 }, { code: build(A2, D2), agent: A1, watchdog: D2 })); // getters lie
+  assert.ok(!sameWalletCode({ code: "0x", agent: A1, watchdog: D1 }, { code: "0x", agent: A1, watchdog: D1 })); // no code
+});
+
+test("caps compare as canonical decimals; policy records are capped at 10 entries", () => {
+  assert.equal(canonDecimal("0500.10"), "500.1");
+  assert.equal(canonDecimal("1.0"), "1");
+  assert.equal(canonDecimal("0.000000000000000001"), "0.000000000000000001");
+  assert.equal(canonDecimal("1e3"), null);
+  assert.equal(byKey(checkIdentity(records({ "policy.maxPerTx": `500.000000000000000001 mUSDC@${USDC}` }), facts()))["policy.maxPerTx"].state, "bad"); // Number() would round this to 500
+  assert.equal(parsePolicy(Array.from({ length: 11 }, () => `1 mUSDC@${USDC}`).join(", ")), null);
 });

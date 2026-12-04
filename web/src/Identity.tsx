@@ -4,9 +4,9 @@ import { useIdentity } from "./ens.ts";
 import { checkIdentity, parseLastAction, type Facts, type Row, type RowState } from "./identity.ts";
 import { ago } from "./lib.ts";
 
-const STATE_TEXT: Record<RowState, string> = { ok: "Match", bad: "Mismatch", wait: "Checking", info: "Info" };
+const STATE_TEXT: Record<RowState, string> = { ok: "Match", bad: "Mismatch", warn: "Note", wait: "Checking", info: "Info" };
 const PENDING: Facts = { wallet: undefined, account: undefined, topic: undefined, tokens: {}, tx: undefined }; // records read, facts not yet
-const STATE_ICON: Record<RowState, string> = { ok: "✓", bad: "✗", wait: "…", info: "\u2022" };
+const STATE_ICON: Record<RowState, string> = { ok: "✓", bad: "✗", warn: "!", wait: "…", info: "\u2022" };
 
 /**
  * F7 policy check: ENS records (the claim, Sepolia) against Hedera (the proof). Starts from the name alone.
@@ -22,6 +22,7 @@ export function Identity({ now }: { now: number }) {
   const bad = verified.filter((r) => r.state === "bad").length;
   const ok = verified.filter((r) => r.state === "ok").length;
   const checking = verified.some((r) => r.state === "wait");
+  const warn = rows.some((r) => r.state === "warn");
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -67,6 +68,7 @@ export function Identity({ now }: { now: number }) {
         ) : (
           <p className={`id-summary small ${bad ? "error" : checking ? "muted" : "ok-text"}`}>
             {bad ? `${bad} of ${verified.length} checks fail` : checking ? "Checking against Hedera..." : `All ${ok} checks match Hedera`}
+            {warn && !bad ? <span className="warn"> - not this panel's wallet</span> : null}
             {id.at ? <span className="muted"> - checked {ago(now - id.at)}</span> : null}
             {id.error ? <span className="warn"> - refresh failed: {id.error}</span> : null}
           </p>

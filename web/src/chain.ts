@@ -42,6 +42,7 @@ export const publicClient = createPublicClient({ chain: hederaTestnet, transport
 export const walletAbi = parseAbi([
   "function owner() view returns (address)",
   "function agent() view returns (address)",
+  "function watchdog() view returns (address)",
   "function paused() view returns (bool)",
   "function policy(address) view returns (uint256 maxPerTx, uint256 dailyCap)",
   "function spentToday(address) view returns (uint256)",

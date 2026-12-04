@@ -14,14 +14,15 @@ import {
   parseAbi,
   parseEventLogs,
   toHex,
+  TransactionReceiptNotFoundError,
   type Address,
   type Hex,
 } from "viem";
 import { sepolia } from "viem/chains";
 import { namehash, normalize, packetToBytes } from "viem/ens";
-import { ENS_RPC_URL, MIRROR_URL, erc20Abi, errorText, publicClient, walletAbi } from "./chain.ts";
+import { ENS_RPC_URL, MIRROR_URL, dep, erc20Abi, errorText, publicClient, walletAbi } from "./chain.ts";
 import { usePoll } from "./hooks.ts";
-import { ENS_KEYS, readPlan, type Facts, type Records, type TokenFact } from "./identity.ts";
+import { ENS_KEYS, readPlan, sameWalletCode, type Facts, type Records, type TokenFact } from "./identity.ts";
 
 const IDENTITY_POLL_MS = 30_000; // ENS records change only on agent actions / pauses
 const ensClient = createPublicClient({ chain: sepolia, transport: http(ENS_RPC_URL, { retryCount: 1, timeout: 15_000 }) });
@@ -76,13 +77,35 @@ const mirrorJson = async (path: string) => {
 };
 const fail = (e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message.split("\n")[0].slice(0, 120) : "read failed" });
 
-/** Hedera side of the check, driven only by the record values. Each fact fails on its own. */
+type WalletCode = { code: string; agent: string; watchdog: string };
+/** Runtime code + immutables (agent, watchdog) of a wallet. */
+async function walletCode(address: Address): Promise<WalletCode> {
+  const [code, [agent, watchdog]] = await Promise.all([
+    publicClient.getCode({ address }),
+    publicClient.multicall({ allowFailure: false, contracts: [{ address, abi: walletAbi, functionName: "agent" }, { address, abi: walletAbi, functionName: "watchdog" }] }),
+  ]);
+  return { code: code ?? "0x", agent, watchdog };
+}
+// Reference: this panel's own GuardrailWallet deployment. Read once; a failed read is retried on the next poll.
+let reference: Promise<WalletCode> | undefined;
+const referenceCode = () => (reference ??= walletCode(dep.wallet).catch((e: unknown) => ((reference = undefined), Promise.reject(e))));
+
+/** Hedera side of the check, driven only by the record values (plus this panel's wallet as the code reference). */
 export async function readIdentityFacts(plan: { wallet?: string; account?: string; topic?: string; tokens: string[]; tx?: string }): Promise<Facts> {
   const W = plan.wallet as Address | undefined;
-  // Two multicalls (wallet, then one policy / symbol / decimals triple per token): typed reads, two HTTP requests.
+  // Code check (reference + candidate), then getters: agent / paused, and one policy / symbol / decimals triple per token.
   const walletP = W
     ? Promise.all([
-        publicClient.multicall({ allowFailure: true, contracts: [{ address: W, abi: walletAbi, functionName: "agent" }, { address: W, abi: walletAbi, functionName: "paused" }] }),
+        referenceCode(),
+        publicClient.getCode({ address: W }),
+        publicClient.multicall({
+          allowFailure: true,
+          contracts: [
+            { address: W, abi: walletAbi, functionName: "agent" },
+            { address: W, abi: walletAbi, functionName: "watchdog" },
+            { address: W, abi: walletAbi, functionName: "paused" },
+          ],
+        }),
         publicClient.multicall({
           allowFailure: true,
           contracts: plan.tokens.flatMap((t) => [
@@ -115,20 +138,33 @@ export async function readIdentityFacts(plan: { wallet?: string; account?: strin
             success: rc.status === "success",
             from: rc.from,
             to: rc.to,
-            kinds: parseEventLogs({ abi: actionEvent, logs: rc.logs.filter((l) => !!W && l.address.toLowerCase() === W.toLowerCase()) }).map((l) => hexToString(l.args.kind, { size: 32 }).replace(/\0+$/, "")),
+            events: parseEventLogs({ abi: actionEvent, logs: rc.logs.filter((l) => !!W && l.address.toLowerCase() === W.toLowerCase()) }).map((l) => ({
+              kind: hexToString(l.args.kind, { size: 32 }).replace(/\0+$/, ""),
+              token: l.args.token,
+            })),
           }),
-          () => fail(new Error("tx not found on Hedera testnet")),
+          (e: unknown) =>
+            fail(
+              new Error(
+                e instanceof BaseError && e.walk((x) => x instanceof TransactionReceiptNotFoundError)
+                  ? "tx not found on Hedera testnet"
+                  : `could not read the tx (RPC error: ${errorText(e)})`,
+              ),
+            ),
         )
       : undefined,
   ]);
   let wallet: Facts["wallet"];
   const tokens: Record<string, TokenFact> = {};
-  if (!W) wallet = undefined;
+  if (!W) wallet = { ok: false, error: "hedera.wallet is missing or not an address" };
   else if (!r) wallet = { ok: false, error: "RPC unreachable" };
   else {
-    const [[agent, paused], toks] = r;
-    if (agent.status !== "success" || paused.status !== "success") wallet = { ok: false, error: "agent() / paused() not readable" };
-    else wallet = { ok: true, agent: agent.result, paused: paused.result };
+    const [ref, code, [agent, watchdog, paused], toks] = r;
+    if (agent.status !== "success" || watchdog.status !== "success" || paused.status !== "success") wallet = { ok: false, error: "agent() / watchdog() / paused() not readable" };
+    else {
+      const match = sameWalletCode(ref, { code: code ?? "0x", agent: agent.result, watchdog: watchdog.result });
+      wallet = { ok: true, agent: agent.result, paused: paused.result, code: match ? "match" : "mismatch" };
+    }
     plan.tokens.forEach((t, i) => {
       const [pol, sym, dec] = toks.slice(i * 3, i * 3 + 3);
       if (pol?.status !== "success" || sym?.status !== "success" || dec?.status !== "success") return void (tokens[t] = { ok: false, error: "token or policy not readable" });
@@ -137,7 +173,7 @@ export async function readIdentityFacts(plan: { wallet?: string; account?: strin
       tokens[t] = { ok: true, symbol: String(sym.result), maxPerTx: formatUnits(maxPerTx, d), dailyCap: formatUnits(dailyCap, d) };
     });
   }
-  return { wallet, account, topic, tokens, tx };
+  return { wallet, account, topic, tokens, tx, panelWallet: dep.wallet };
 }
 
 export type IdentityState = { name: string; records?: Records; resolver?: string; facts?: Facts; error?: string; at?: number };

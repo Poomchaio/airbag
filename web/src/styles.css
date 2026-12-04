@@ -667,3 +667,10 @@ footer {
 .s-bad .id-reason {
   color: var(--risk);
 }
+.s-warn {
+  border-left-color: var(--watch);
+}
+.s-warn .id-state,
+.s-warn .id-reason {
+  color: var(--watch);
+}
