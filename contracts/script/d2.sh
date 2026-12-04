@@ -11,7 +11,7 @@
 # Prints a markdown table and writes it to agent/data/d2/results.md (per-run logs in agent/data/d2/<mode>/).
 #
 # Env (required): EVM_PRIVATE_KEY = anvil's public account 1 key (the wallet's agent on a local deploy, so the
-# real agent key never signs local txs); OWNER_ACCOUNT / LIQUIDATOR_ACCOUNT keystore names and
+# real agent key never signs local txs); OWNER_ACCOUNT / LIQUIDATOR_ACCOUNT keystore names (or absolute keystore file paths) and
 # KEYSTORE_PASSWORD_FILE as for sim.sh (password prompts would skew the wick / crash timing). Root .env is not
 # read here; sim.sh reads it, but the values set here win.
 # Knobs: WICK_PCT, WICK_SECONDS (sim.sh, default 30), SETTLE_SECONDS (after the wick, default 60), CRASH_PCT,
@@ -27,7 +27,7 @@ die() { echo "d2: $*" >&2; exit 1; }
 chain=$(cast chain-id --rpc-url "$RPC_URL" 2>/dev/null || true)
 [[ $chain == 31337 ]] || die "needs local anvil (31337) at $RPC_URL (is anvil running?)"
 [[ -n ${EVM_PRIVATE_KEY:-} ]] || die "set EVM_PRIVATE_KEY to anvil's public account 1 key"
-[[ -n ${OWNER_ACCOUNT:-} && -n ${LIQUIDATOR_ACCOUNT:-} ]] || die "set OWNER_ACCOUNT and LIQUIDATOR_ACCOUNT (keystore names)"
+[[ -n ${OWNER_ACCOUNT:-} && -n ${LIQUIDATOR_ACCOUNT:-} ]] || die "set OWNER_ACCOUNT and LIQUIDATOR_ACCOUNT (keystore names or absolute keystore file paths)"
 [[ -r ${KEYSTORE_PASSWORD_FILE:-} ]] || die "set KEYSTORE_PASSWORD_FILE (prompts would skew the timing)"
 if running=$(pgrep -fl 'src/index.ts'); then die "an agent or watchdog is already running, stop it first:
 $running"; fi
