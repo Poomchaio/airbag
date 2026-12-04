@@ -39,7 +39,7 @@ let lastEmergencyHoldMs = 0;
 let lastPlan: PlanMemo = NO_PLAN;
 let divergenceFlagged = false;
 let uniswapDown = false;
-let profileSeen: string | undefined; // "trigger/target" or "default", to alert once on fallback or owner change
+let profileSeen: string | undefined; // "trigger/target" or "issue: ...", to alert once on fallback or owner change
 let unreachableAlerted = false; // once per crash episode (HF below the owner's trigger)
 
 /** Last tx attempt in the local log: action, blocked, or a send with unknown status. */
@@ -254,7 +254,7 @@ async function tick() {
     oracleCheck: cross
       ? { uniswapPrice: round(uni!, 2), oracleMovePct: round(cross.oracleMovePct, 2), uniswapMovePct: round(cross.uniMovePct, 2), gapPct: round(cross.gapPct, 2), oracle_divergence: div }
       : "unavailable",
-    riskProfile: { triggerHf: s.triggerHf, targetHf: s.targetHf, source: s.profileOnchain ? "owner (onchain)" : "default", bestReachableHf: best === null ? undefined : round(best, 3) },
+    riskProfile: { triggerHf: s.triggerHf, targetHf: s.targetHf, source: s.profileOnchain ? "owner (onchain)" : `fallback (${s.profileIssue}): last good onchain values, else default`, bestReachableHf: best === null ? undefined : round(best, 3) },
     triggers,
   };
   const snap: Snap = { s, div, uniOk, uni, triggers, context };

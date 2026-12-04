@@ -91,19 +91,24 @@ export async function connect() {
   }
   const walletClient = createWalletClient({ account, chain, transport: http(config.rpcUrl) });
   const w = { address: dep.wallet, abi: walletAbi } as const;
-  // Detect the risk profile getters once: a revert means an old wallet (defaults for the whole run). Any other
-  // error (RPC down) fails startup instead of silently pretending there is no profile.
-  const hasProfile = await pub.readContract({ ...w, functionName: "triggerHf" }).then(
-    () => true,
-    (e: unknown) => {
-      if (e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)) return false;
-      throw e;
-    },
-  );
+  // Detect the risk profile getters: a revert means an old wallet (defaults). viem also reports a JSON-RPC
+  // -32603 internal error as a revert, so while no getters are seen the probe repeats every tick (old wallets
+  // only, one extra call): a transient error at startup cannot hide the owner's profile for the whole run.
+  // Any other startup error fails startup.
+  const probeProfile = () =>
+    pub.readContract({ ...w, functionName: "triggerHf" }).then(
+      () => true,
+      (e: unknown) => {
+        if (e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)) return false;
+        throw e;
+      },
+    );
+  let hasProfile = await probeProfile();
   let lastProfile = DEFAULT_PROFILE;
 
   async function readState(): Promise<State> {
-    // Read like every other value: a transient error fails the tick, it never becomes "no profile".
+    if (!hasProfile) hasProfile = await probeProfile().catch(() => false);
+    // Once seen, read like every other value: a transient error fails the tick, it never becomes "no profile".
     const profile = (fn: "triggerHf" | "targetHf") => (hasProfile ? pub.readContract({ ...w, functionName: fn }) : undefined);
     const [acct, priceColl, priceDebt, idleColl, idleDebt, polColl, polDebt, spentColl, spentDebt, slippageBps, paused, trig, targ] = await Promise.all([
       pub.readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet] }),

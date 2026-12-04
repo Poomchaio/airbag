@@ -77,7 +77,7 @@ test("check: caps, asset, cooldown, pause, HF must improve", () => {
   assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5" }), state(2700), ctx).ok, true);
 });
 
-test("check: oracle divergence blocks swap and requires acknowledgement", () => {
+test("check: oracle divergence blocks swap; repay / supply need confidence >= 0.6, no signal wording", () => {
   const s = state(2400);
   const d = { ...ctx, divergence: true };
   assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5", signals: ["oracle_divergence"] }), s, d).ok, false);
@@ -158,7 +158,7 @@ test("deleverage is simulated at the wallet's oracle floor (worst-case fill), no
   assert.equal(simulate(s, "swap_to_stable", 1).hf.toFixed(6), (((27_000 - 2700) * 0.8) / (15_000 - atFloor)).toFixed(6));
 });
 
-test("divergence: swap refused even with acknowledgement and full confidence; repay needs both", () => {
+test("divergence: swap refused even with the signal and full confidence; repay needs confidence only", () => {
   const s = state(2400);
   const d = { ...ctx, divergence: true };
   assert.equal(check(p({ action: "swap_to_stable", asset: WETH, amount: "0.5", signals: ["oracle_divergence"], confidence: 1 }), s, d).ok, false);
