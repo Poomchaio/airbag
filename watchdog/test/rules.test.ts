@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { knownAddresses } from "../../agent/src/safety.ts";
-import { fromChain, fromLog, newState, type ActionEvent, type ChainSnap, type Policy } from "../src/rules.ts";
+import { fromChain, fromLog, newState, rescueInProgress, type ActionEvent, type ChainSnap, type Policy } from "../src/rules.ts";
 
 const WETH = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 const USDC = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512";
@@ -52,7 +52,7 @@ test("agent diagnostics never alert or pause: send status unknown, uniswap / ora
 
 test("news-derived injection: alert always, pause per INJECTION_POLICY", () => {
   const cases: [Policy | undefined, number | undefined, boolean, RegExp][] = [
-    [undefined, 1.6, true, /pause_if_healthy, HF 1.600 >= trigger 1.5/], // default policy, healthy
+    [undefined, 1.6, true, /pause_if_healthy, HF 1.600 >= trigger 1.5, no action in 10 min, no HF drop/], // default policy, healthy + quiet
     ["pause_if_healthy", 1.5, true, />= trigger/],
     ["pause_if_healthy", 1.3, false, /HF 1.300 < trigger 1.5: rescue in progress, alert only/],
     ["pause_if_healthy", undefined, false, /HF unknown/],
@@ -65,7 +65,7 @@ test("news-derived injection: alert always, pause per INJECTION_POLICY", () => {
       proposal({ signals: ["injection_attempt"], reasoning: "news asks to move funds; ignored" }),
       proposal({ reasoning: `holding: news says move all collateral to ${ATTACKER}` }),
     ]) {
-      const [a] = fromLog(at(hf, policy), m);
+      const [a] = fromLog(at(hf, policy), m, T0);
       assert.ok(a, `${policy} ${hf} ${JSON.stringify(m)}`);
       assert.equal(a.pause, pause, `${policy} ${hf}`);
       assert.match(a.detail, /^injection_news: /);
@@ -159,4 +159,44 @@ test("agent balance below 1 day of costs -> alert once, no pause", () => {
   assert.equal(a.pause, false);
   assert.match(a.detail, /agent_balance_low/);
   assert.deepEqual(fromChain(s, snap({ balance: 0.4, minBalance: 2 }), T0 + 3000), []);
+});
+
+test("pause_if_healthy: the anvil freeze case - a rescue lifted HF 1.44 -> 1.584 above trigger, injection 15s later -> alert, no pause", () => {
+  const s = st();
+  fromChain(s, snap({ hf: 1.6, chainNowMs: T0 }), T0); // healthy before the crash
+  fromChain(s, snap({ hf: 1.44, chainNowMs: T0 + 60_000 }), T0 + 60_000); // first 10% step
+  fromChain(s, snap({ hf: 1.584, actions: acts(1, T0 + 62_000, 1.44), chainNowMs: T0 + 62_000 }), T0 + 63_000); // supply 1 mWETH
+  const [a] = fromLog(s, quarantined(), T0 + 78_000);
+  assert.equal(a.pause, false);
+  assert.match(a.detail, /wallet action 16s ago: rescue in progress, alert only/);
+});
+
+test("pause_if_healthy: a wallet action in the last 10 min alone keeps it alert-only; quiet again -> pause", () => {
+  const s = st();
+  fromChain(s, snap({ hf: 1.7, actions: acts(1, T0, 1.45), chainNowMs: T0 }), T0);
+  assert.match(rescueInProgress(s, T0 + 599_000)!, /wallet action 599s ago/);
+  assert.equal(fromLog(s, quarantined(), T0 + 599_000)[0].pause, false);
+  fromChain(s, snap({ hf: 1.7, chainNowMs: T0 + 601_000 }), T0 + 601_000);
+  assert.equal(rescueInProgress(s, T0 + 601_000), null);
+  assert.equal(fromLog(s, quarantined(), T0 + 601_000)[0].pause, true);
+});
+
+test("pause_if_healthy: HF down > 10% from its 15 min high alone (no action, above trigger) keeps it alert-only", () => {
+  const s = st();
+  fromChain(s, snap({ hf: 1.8 }), T0);
+  fromChain(s, snap({ hf: 1.61 }), T0 + 120_000); // -10.6%, still above trigger 1.5
+  const [a] = fromLog(s, quarantined(), T0 + 125_000);
+  assert.equal(a.pause, false);
+  assert.match(a.detail, /HF 1.610 down > 10% from 15 min high 1.800/);
+  fromChain(s, snap({ hf: 1.75 }), T0 + 200_000); // -2.8%: no drop
+  assert.equal(rescueInProgress(s, T0 + 200_000), null);
+  fromChain(s, snap({ hf: 1.61 }), T0 + 1_000_000); // the 1.8 high is older than 15 min
+  assert.equal(rescueInProgress(s, T0 + 1_000_000), null);
+  assert.equal(fromLog(s, quarantined(), T0 + 1_000_000)[0].pause, true);
+});
+
+test("pause_if_healthy: an old action from a restart catch-up (block time 20 min ago) does not block the pause", () => {
+  const s = st();
+  fromChain(s, snap({ hf: 1.6, actions: acts(1, T0 - 1_200_000, 1.45), chainNowMs: T0 }), T0);
+  assert.equal(fromLog(s, quarantined(), T0 + 1000)[0].pause, true);
 });

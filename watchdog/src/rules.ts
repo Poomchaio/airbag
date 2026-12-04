@@ -5,8 +5,9 @@ import { injectionSign } from "../../agent/src/safety.ts";
 
 /**
  * What a news-derived injection sign does (owner's choice, INJECTION_POLICY):
- * - pause_if_healthy (default): pause only while HF >= wallet.triggerHf(); below it a rescue is in progress and a
- *   pause would also stop the emergency floor (whenNotPaused), so alert only.
+ * - pause_if_healthy (default): pause only when the position is healthy AND quiet. A rescue counts as in progress
+ *   (alert only) on ANY of: HF < wallet.triggerHf(); a wallet ActionExecuted seen in the last 10 min; HF down
+ *   > 10% from its 15 min high. A pause would also stop the emergency floor (whenNotPaused): never freeze a rescue.
  * - alert_only: never pause on news. Pauses come from `blocked`, the planner's own output, or the action rate.
  * - pause: always pause. Freezes the rescue if it happens during a crash.
  */
@@ -35,7 +36,9 @@ export type WatchState = {
   maxActions: number; // per 10 min
   policy: Policy;
   actionTimes: number[]; // block times of counted actions
-  lastActionMs: number; // wall clock when the last action was seen (stall rule)
+  lastActionMs: number; // wall clock when the last action was seen (stall rule; starts at watchdog start)
+  rescueActionMs: number; // block time of the newest action seen, 0 = none since start (rescue-in-progress check)
+  hfHistory: { ms: number; hf: number }[]; // last 15 min of polled HF
   lowHfSince?: number;
   hf?: number; // last onchain read
   triggerHf?: number;
@@ -45,6 +48,9 @@ export type WatchState = {
 const WINDOW_MS = 600_000;
 const LOW_HF = 1.2;
 const STALL_MS = 60_000;
+const RESCUE_ACTION_MS = 600_000; // a wallet action this recent = rescue in progress
+const HF_DROP_MS = 900_000;
+const HF_DROP = 0.1; // HF down > 10% from its 15 min high = crash under way
 
 export const newState = (known: ReadonlySet<string>, opts: { maxActions?: number; policy?: Policy; nowMs?: number } = {}): WatchState => ({
   known,
@@ -52,20 +58,32 @@ export const newState = (known: ReadonlySet<string>, opts: { maxActions?: number
   policy: opts.policy ?? "pause_if_healthy",
   actionTimes: [],
   lastActionMs: opts.nowMs ?? Date.now(),
+  rescueActionMs: 0,
+  hfHistory: [],
   fired: new Set(),
 });
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const num = (v: unknown) => (typeof v === "number" ? v : undefined);
 
+/** Why a rescue is in progress (pause_if_healthy never pauses then), or null when the position is healthy and quiet. */
+export function rescueInProgress(st: WatchState, nowMs: number): string | null {
+  if (st.hf === undefined || st.triggerHf === undefined) return "HF unknown";
+  if (st.hf < st.triggerHf) return `HF ${st.hf.toFixed(3)} < trigger ${st.triggerHf}`;
+  if (st.rescueActionMs && nowMs - st.rescueActionMs < RESCUE_ACTION_MS) return `wallet action ${Math.round((nowMs - st.rescueActionMs) / 1000)}s ago`;
+  const high = Math.max(...st.hfHistory.filter((h) => h.ms >= nowMs - HF_DROP_MS && Number.isFinite(h.hf)).map((h) => h.hf));
+  if (Number.isFinite(high) && st.hf < high * (1 - HF_DROP)) return `HF ${st.hf.toFixed(3)} down > 10% from 15 min high ${high.toFixed(3)}`;
+  return null;
+}
+
 /** Pause decision for a news-derived injection sign under the owner's policy. */
-function newsPause(st: WatchState): { pause: boolean; why: string } {
+function newsPause(st: WatchState, nowMs: number): { pause: boolean; why: string } {
   if (st.policy === "pause") return { pause: true, why: "policy pause" };
   if (st.policy === "alert_only") return { pause: false, why: "policy alert_only" };
-  if (st.hf === undefined || st.triggerHf === undefined) return { pause: false, why: "policy pause_if_healthy, HF unknown: alert only" };
-  return st.hf >= st.triggerHf
-    ? { pause: true, why: `policy pause_if_healthy, HF ${st.hf.toFixed(3)} >= trigger ${st.triggerHf}` }
-    : { pause: false, why: `policy pause_if_healthy, HF ${st.hf.toFixed(3)} < trigger ${st.triggerHf}: rescue in progress, alert only` };
+  const busy = rescueInProgress(st, nowMs);
+  return busy
+    ? { pause: false, why: `policy pause_if_healthy, ${busy}: rescue in progress, alert only` }
+    : { pause: true, why: `policy pause_if_healthy, HF ${st.hf!.toFixed(3)} >= trigger ${st.triggerHf}, no action in 10 min, no HF drop` };
 }
 
 /**
@@ -78,13 +96,13 @@ function newsPause(st: WatchState): { pause: boolean; why: string } {
  * Other agent `alert` messages (uniswap_unavailable, oracle_divergence, send status unknown, news_source_blocked,
  * ...) are the agent's diagnostics, not wallet refusals: never an alert or a pause here.
  */
-export function fromLog(st: WatchState, raw: unknown): Alert[] {
+export function fromLog(st: WatchState, raw: unknown, nowMs = Date.now()): Alert[] {
   if (!raw || typeof raw !== "object") return [];
   const m = raw as Record<string, unknown>;
   const key = `log:${str(m.type)}:${str(m.ts)}:${str(m.reasoningHash)}:${str(m.tx)}:${str(m.detail).slice(0, 80)}`;
   const hf = num(m.hf);
   const news = (sign: string): Alert => {
-    const p = newsPause(st);
+    const p = newsPause(st, nowMs);
     return { key, source: "log", hf, pause: p.pause, detail: `injection_news: ${sign} (${p.why})` };
   };
   let alert: Alert | undefined;
@@ -116,6 +134,12 @@ export function fromChain(st: WatchState, s: ChainSnap, nowMs: number): Alert[] 
   st.hf = s.hf;
   st.triggerHf = s.triggerHf;
   if (s.actions.length) st.lastActionMs = nowMs;
+  // Block time (not poll time), so a catch-up after downtime does not make an old action look recent.
+  // ponytail: a first-ever start does not see actions before it (event cursor starts at the head); the HF-drop
+  // check still covers a crash under way. Upgrade: scan the last 10 min of blocks at first start.
+  for (const a of s.actions) st.rescueActionMs = Math.max(st.rescueActionMs, a.ms);
+  st.hfHistory.push({ ms: nowMs, hf: s.hf });
+  st.hfHistory = st.hfHistory.filter((h) => h.ms >= nowMs - HF_DROP_MS);
   for (const a of s.actions) if (a.hfBefore === undefined || a.hfBefore >= s.triggerHf) st.actionTimes.push(a.ms);
   st.actionTimes = st.actionTimes.filter((t) => t > s.chainNowMs - WINDOW_MS);
   const out: Alert[] = [];

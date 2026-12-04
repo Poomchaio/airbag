@@ -215,7 +215,7 @@ while (!stopping) {
     console.error("[chain] error:", safeErr(e));
   }
   try {
-    const onMsg = (m: unknown) => handle(fromLog(st, m));
+    const onMsg = (m: unknown) => handle(fromLog(st, m, Date.now()));
     await (source === "hcs" ? readMirror(cursor, mirror, onMsg) : tail(onMsg));
   } catch (e) {
     console.error("[source] error:", safeErr(e)); // mirror node / file hiccup: keep watching
