@@ -49,7 +49,8 @@ spent() { cast --to-unit "$(call "$WALLET" "spentToday(address)(uint256)" "$1")"
 now() { date -u +%Y-%m-%dT%H:%M:%S.000Z; }
 nap() { sleep "$1" & wait $!; } # a trapped signal interrupts `wait`, not a foreground sleep
 r3() { if [[ $1 =~ ^[0-9.]+$ ]]; then printf %.3f "$1"; else printf %s "$1"; fi; }
-owner_send() { cast send --rpc-url "$RPC_URL" --account "$OWNER_ACCOUNT" --password-file "$KEYSTORE_PASSWORD_FILE" "$@" >/dev/null; }
+signer() { if [[ $1 == */* ]]; then SIGNER=(--keystore "$1"); else SIGNER=(--account "$1"); fi; } # as sim.sh
+owner_send() { signer "$OWNER_ACCOUNT"; cast send --rpc-url "$RPC_URL" "${SIGNER[@]}" --password-file "$KEYSTORE_PASSWORD_FILE" "$@" >/dev/null; }
 
 agent='' sampler=''
 prev_trigger=$(call "$WALLET" "triggerHf()(uint256)") && prev_target=$(call "$WALLET" "targetHf()(uint256)") ||

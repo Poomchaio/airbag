@@ -9,7 +9,7 @@
 #   script/sim.sh liquidate [user]      # liquidator account liquidates user (default: unguarded twin)
 #
 # Keys come from Foundry keystores, never from env or the command line:
-#   OWNER_ACCOUNT (default airbag-owner): oracle owner / wallet owner. LIQUIDATOR_ACCOUNT (default airbag-liquidator).
+#   OWNER_ACCOUNT (default airbag-owner, or an absolute keystore file path): oracle owner / wallet owner. LIQUIDATOR_ACCOUNT (default airbag-liquidator).
 #   Create with: cast wallet import <name> --interactive. cast/forge prompt for the password, or set
 #   KEYSTORE_PASSWORD_FILE to a password file path (do not use ETH_PASSWORD: it breaks read-only cast calls).
 # Env: RPC_URL (default local anvil). Loads ../.env (non-secret config) if present.
@@ -48,7 +48,9 @@ ORACLE=$(addr oracle) POOL=$(addr pool) WETH=$(addr mWETH) USDC=$(addr mUSDC)
 WALLET=$(addr wallet) UNGUARDED=$(addr unguarded) OWNER=$(addr owner)
 
 # shellcheck disable=SC2086 # CAST_FLAGS / FORGE_FLAGS are intentionally word-split
-send_as() { local acct=$1; shift; cast send --rpc-url "$RPC_URL" --account "$acct" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $CAST_FLAGS "$@" >/dev/null; }
+# A signer is a keystore name (~/.foundry/keystores) or an absolute path to a keystore file (demo.sh throwaways).
+signer() { if [[ $1 == */* ]]; then SIGNER=(--keystore "$1"); else SIGNER=(--account "$1"); fi; }
+send_as() { local acct=$1; shift; signer "$acct"; cast send --rpc-url "$RPC_URL" "${SIGNER[@]}" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $CAST_FLAGS "$@" >/dev/null; }
 call() { cast call --rpc-url "$RPC_URL" "$@" | awk '{print $1}'; }
 set_price() { send_as "$OWNER_ACCOUNT" "$ORACLE" "setPrice(address,uint256)" "$WETH" "$1"; echo "mWETH = \$$(($1 / 100000000))"; }
 
@@ -77,8 +79,9 @@ case "${1:-status}" in
     send_as "$OWNER_ACCOUNT" "$ORACLE" "setPrice(address,uint256)" "$USDC" 100000000
     status ;;
   seed)
+    signer "$OWNER_ACCOUNT"
     out=$(forge script script/Seed.s.sol --rpc-url "$RPC_URL" --broadcast \
-      --account "$OWNER_ACCOUNT" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS 2>&1) || { echo "$out" >&2; echo "seed failed" >&2; exit 1; }
+      "${SIGNER[@]}" --sender "$OWNER" ${PW_FLAGS[@]+"${PW_FLAGS[@]}"} $FORGE_FLAGS 2>&1) || { echo "$out" >&2; echo "seed failed" >&2; exit 1; }
     grep -E "HF|idle|risk|Error|rror" <<<"$out" || true
     status ;;
   liquidate)
