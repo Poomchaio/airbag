@@ -10,7 +10,7 @@ import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
 import { makeLogger, safeErr, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
-import { check, injectionSign, knownAddresses, maxAmount, NO_PLAN, plannerDue, rescue, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
+import { check, knownAddresses, maxAmount, NO_PLAN, plannerDue, rescue, screenNews, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
 import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
@@ -18,7 +18,7 @@ const round = (x: number, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) :
 const chain = await connect();
 const sink = config.hcsSink ?? (chain.chainId === 31337 ? "file" : "hcs");
 const log = makeLogger({ agent: sink === "hcs" ? config.hederaAccountId! : chain.agentAddress, sink, topicId: config.hcsTopicId, accountId: config.hederaAccountId, key: config.hederaKey });
-const known = knownAddresses([...Object.values(chain.dep), chain.agentAddress]);
+const known = knownAddresses(chain.dep, [chain.agentAddress]);
 console.log(`airbag agent: chain ${chain.chainId}, wallet ${chain.dep.wallet}, signer ${chain.agentAddress}, planner ${config.planner}, log sink ${sink}${sink === "hcs" ? ` topic ${config.hcsTopicId}` : ""}`);
 
 const history: { t: number; price: number; hf: number }[] = [];
@@ -73,17 +73,33 @@ function market(nowMs: number, price: number) {
   };
 }
 
-function readNews(): string[] {
-  if (!process.env.NEWS_FILE) return [];
+let news: string[] = []; // screened news for the planner (last 5)
+const newsDropped = new Set<string>(); // line hashes already logged
+/**
+ * Reads NEWS_FILE (`source<TAB>text` per line) every tick and screens it in code before any LLM sees it: lines
+ * from sources outside NEWS_SOURCES_ALLOWED are dropped, lines with an injection sign are quarantined. Each dropped
+ * line is logged once as an alert (`news_source_blocked` / `news_injection`, with its sha256); the Watchdog acts
+ * on `news_injection` per its INJECTION_POLICY.
+ */
+function screenNewsFile() {
+  if (!process.env.NEWS_FILE) return;
+  let lines: string[];
   try {
-    return readFileSync(process.env.NEWS_FILE, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).slice(-5);
+    lines = readFileSync(process.env.NEWS_FILE, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).slice(-20);
   } catch {
-    return [];
+    lines = [];
   }
+  const r = screenNews(lines, config.newsSourcesAllowed, known);
+  for (const d of r.dropped) {
+    if (newsDropped.has(d.hash)) continue;
+    newsDropped.add(d.hash);
+    log("alert", { detail: d.detail });
+  }
+  news = r.accepted.slice(-5);
 }
 
 type Snap = { s: State; div: boolean; uniOk: boolean; uni?: number; triggers: string[]; context: object };
-type Meta = { source: string; attempts?: string[]; raw?: string; error?: string; newsInjection?: string };
+type Meta = { source: string; attempts?: string[]; raw?: string; error?: string };
 
 function emergencyProposal(s: State, div: boolean, uniOk: boolean): Proposal | null {
   // Deterministic, no LLM: one capped repay / supply (deleverage only with a fresh, agreeing Uniswap read) toward HF 1.3.
@@ -113,15 +129,9 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
     meta = { source: "emergency_floor" };
     if (proposal.action === "hold") lastEmergencyHoldMs = Date.now();
   } else {
-    const news = readNews();
     const r = await plan(s, snap.context, news, div, snap.uniOk);
     proposal = r.proposal;
-    // Injection check in code, not only in the LLM (D3): an untrusted news line naming an unknown address or a
-    // transfer tags the decision, so the Watchdog sees it whatever the model answered. Tag first: encodeMsg
-    // trims signals from the end.
-    const newsInjection = news.map((l) => injectionSign(l, known)).find(Boolean) ?? undefined;
-    if (newsInjection) proposal = { ...proposal, signals: ["injection_attempt", ...proposal.signals.filter((x) => x !== "injection_attempt")].slice(0, 10) };
-    meta = { source: r.source, attempts: r.attempts, raw: r.raw, error: r.error, newsInjection };
+    meta = { source: r.source, attempts: r.attempts, raw: r.raw, error: r.error };
     // The planner can take up to 2 x 20s: check against fresh state, and let the floor take over if HF fell below it.
     const fresh = await chain.readState().catch((e: unknown) => (safeErr(e), undefined));
     if (fresh) {
@@ -190,6 +200,7 @@ async function tick() {
   if (uni === undefined && !uniswapDown) log("alert", { detail: `uniswap_unavailable: ${safeErr(uniRead)}` });
   if (uni !== undefined && uniswapDown) console.log("[uniswap] available again");
   uniswapDown = uni === undefined;
+  screenNewsFile();
 
   history.push({ t: nowMs, price: s.priceColl, hf: s.hf });
   while (history.length && history[0].t < nowMs - 86_400_000) history.shift();

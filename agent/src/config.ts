@@ -47,6 +47,8 @@ export const config = {
 
   // Planner: "llm" (Groq -> Gemini -> rules), "rules" (no LLM), "off" (no planner, emergency floor only).
   planner: (env.PLANNER ?? "llm") as "llm" | "rules" | "off",
+  // NEWS_FILE lines are `source<TAB>text`. Only these sources reach the planner; empty = every source (F2).
+  newsSourcesAllowed: (env.NEWS_SOURCES_ALLOWED ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
   llmTimeoutMs: num("LLM_TIMEOUT_MS", 20_000),
   llmProviders: [
     {

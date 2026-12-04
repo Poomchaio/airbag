@@ -10,7 +10,7 @@ import { DATA_DIR } from "./config.ts";
 
 export const MAX_HCS_BYTES = 1024;
 
-export type LogType = "trigger" | "proposal" | "verdict" | "action" | "blocked" | "alert" | "payment" | "pause";
+export type LogType = "trigger" | "proposal" | "verdict" | "action" | "blocked" | "alert" | "payment" | "pause" | "heartbeat";
 
 export type LogFields = {
   hf?: number;
@@ -70,7 +70,8 @@ export const safeErr = (e: unknown) => {
   return text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, "<rpc>").slice(0, 300); // http(s), ws(s), ... URLs
 };
 
-export type Logger = ((type: LogType, fields?: LogFields) => void) & { flush: () => Promise<void> };
+/** `localOnly`: stdout + local file, never submitted to HCS (e.g. to bound topic fees). */
+export type Logger = ((type: LogType, fields?: LogFields, opts?: { localOnly?: boolean }) => void) & { flush: () => Promise<void> };
 
 /**
  * Every message goes to stdout and `file` (local mirror, default data/hcs-local.jsonl); with sink "hcs" it is also submitted to the topic.
@@ -87,11 +88,11 @@ export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?
   mkdirSync(dirname(file), { recursive: true });
   let queue = Promise.resolve();
 
-  const log = (type: LogType, fields: LogFields = {}) => {
+  const log = (type: LogType, fields: LogFields = {}, o: { localOnly?: boolean } = {}) => {
     const text = encodeMsg({ v: 1, type, agent: opts.agent, ts: new Date().toISOString(), ...fields });
     console.log(`[${type}] ${text}`);
     appendFileSync(file, text + "\n");
-    if (!client) return;
+    if (!client || o.localOnly) return;
     queue = queue.then(async () => {
       try {
         const resp = await new TopicMessageSubmitTransaction().setTopicId(opts.topicId!).setMessage(text).execute(client!);
