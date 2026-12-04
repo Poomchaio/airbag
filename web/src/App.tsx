@@ -1,9 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { AGENT_TOPIC, HASHSCAN, WATCHDOG_TOPIC, dep, hederaTestnet } from "./chain.ts";
 import { Alerts, Toasts, isAlert } from "./Alerts.tsx";
 import { Feed } from "./Feed.tsx";
 import { Guardrails } from "./Guardrails.tsx";
-import { useNow, usePosition, useTopic } from "./hooks.ts";
+import { useDeployTime, useNow, usePosition, useTopic } from "./hooks.ts";
 import { ago, consensusMs } from "./lib.ts";
 import { Position } from "./Position.tsx";
 import { useInjectedWallet } from "./wallet.ts";
@@ -18,15 +18,31 @@ export function App() {
   const agent = useTopic(AGENT_TOPIC);
   const watchdog = useTopic(WATCHDOG_TOPIC);
   const wallet = useInjectedWallet();
+  const deployedAt = useDeployTime();
+  const [connectError, setConnectError] = useState<string>();
 
+  // Alerts about a previous wallet deployment are history, not something to act on.
   const alerts = useMemo(
-    () => [...agent.msgs.filter(isAlert), ...watchdog.msgs.filter(isAlert)].sort((a, b) => consensusMs(b.consensus) - consensusMs(a.consensus)),
-    [agent.msgs, watchdog.msgs],
+    () =>
+      [...agent.msgs, ...watchdog.msgs]
+        .filter((m) => isAlert(m) && (deployedAt === undefined || consensusMs(m.consensus) >= deployedAt))
+        .sort((a, b) => consensusMs(b.consensus) - consensusMs(a.consensus)),
+    [agent.msgs, watchdog.msgs, deployedAt],
   );
   const lastBeat = watchdog.msgs.find((m) => m.msg?.type === "heartbeat");
   const beatAge = lastBeat ? now - consensusMs(lastBeat.consensus) : undefined;
-  const watchdogStale = !!WATCHDOG_TOPIC && watchdog.at !== undefined && (beatAge === undefined || beatAge > WATCHDOG_STALE_MS);
+  const beatText = beatAge !== undefined ? ` (heartbeat ${ago(beatAge)})` : "";
+  // unknown until the first successful read; error while the topic is unreadable (404, typo, mirror down).
+  const watchdogBadge = watchdog.error
+    ? { cls: "chip-bad", text: `Watchdog log unreachable${beatText}`, title: watchdog.error }
+    : watchdog.at === undefined
+      ? { cls: "", text: "Watchdog unknown", title: "Waiting for the first read of the watchdog topic" }
+      : beatAge === undefined || beatAge > WATCHDOG_STALE_MS
+        ? { cls: "chip-bad", text: `Watchdog stale${beatText}`, title: "No heartbeat in the last 10 min" }
+        : { cls: "chip-ok", text: `Watchdog ok${beatText}`, title: "" };
   const chainStale = !!pos.error || (pos.at !== undefined && now - pos.at > STALE_MS);
+  // Screen readers hear only state changes, not the per-second "Updated Ns ago" tick.
+  const chainState = pos.at === undefined ? (pos.error ? "Onchain data unavailable." : "Loading onchain data.") : chainStale ? "Onchain data is stale." : "Onchain data is live.";
   const isOwner = !!wallet.account && !!pos.snap && wallet.account.toLowerCase() === pos.snap.owner.toLowerCase();
 
   return (
@@ -39,8 +55,8 @@ export function App() {
         <div className="top-right">
           <span className="chip">{hederaTestnet.name}</span>
           {WATCHDOG_TOPIC ? (
-            <span className={`chip ${watchdogStale ? "chip-bad" : "chip-ok"}`} title={WATCHDOG_TOPIC}>
-              {watchdogStale ? `Watchdog stale${beatAge !== undefined ? ` (${ago(beatAge)})` : ""}` : `Watchdog ok${beatAge !== undefined ? ` (${ago(beatAge)})` : ""}`}
+            <span className={`chip ${watchdogBadge.cls}`} title={`${WATCHDOG_TOPIC}${watchdogBadge.title ? `: ${watchdogBadge.title}` : ""}`}>
+              {watchdogBadge.text}
             </span>
           ) : null}
           {wallet.account ? (
@@ -49,9 +65,25 @@ export function App() {
               {short(wallet.account)}
             </span>
           ) : wallet.available ? (
-            <button type="button" className="btn" onClick={() => void wallet.connect().catch(() => {})}>
-              Connect wallet
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setConnectError(undefined);
+                  wallet.connect().catch((e: { code?: number }) =>
+                    setConnectError(e?.code === 4001 ? "Connection rejected in the wallet." : "Could not connect the wallet."),
+                  );
+                }}
+              >
+                Connect wallet
+              </button>
+              {connectError ? (
+                <span className="error small" role="alert">
+                  {connectError}
+                </span>
+              ) : null}
+            </>
           ) : (
             <span className="muted small">Read-only. Owner controls need a browser wallet.</span>
           )}
@@ -66,7 +98,10 @@ export function App() {
               {short(dep.wallet)}
             </a>
           </span>
-          <span className={chainStale ? "warn" : "muted"} role="status">
+          <span className="sr-only" role="status">
+            {chainState}
+          </span>
+          <span className={chainStale ? "warn" : "muted"}>
             {pos.at === undefined
               ? pos.error
                 ? `Cannot reach the RPC: ${pos.error}`
@@ -87,7 +122,7 @@ export function App() {
             <Alerts alerts={alerts} now={now} />
           </div>
           <div className="col">
-            <Feed msgs={agent.msgs} error={agent.error} now={now} topic={AGENT_TOPIC} />
+            <Feed msgs={agent.msgs} error={agent.error} now={now} topic={AGENT_TOPIC} deployedAt={deployedAt} />
           </div>
         </div>
       </main>

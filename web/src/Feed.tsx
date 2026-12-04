@@ -6,7 +6,7 @@ import { ago, consensusMs, fmtHf, isTxHash } from "./lib.ts";
 const PAGE = 30;
 
 /** Decision log. All message text is rendered as React text nodes (escaped): it can carry attacker-influenced strings. */
-export function Feed({ msgs, error, now, topic }: { msgs: TopicMsg[]; error?: string; now: number; topic?: string }) {
+export function Feed({ msgs, error, now, topic, deployedAt }: { msgs: TopicMsg[]; error?: string; now: number; topic?: string; deployedAt?: number }) {
   const [shown, setShown] = useState(PAGE);
   return (
     <section className="card feed" aria-labelledby="feed-h">
@@ -27,7 +27,7 @@ export function Feed({ msgs, error, now, topic }: { msgs: TopicMsg[]; error?: st
       {topic && msgs.length === 0 && !error ? <p className="muted">No decisions logged yet.</p> : null}
       <ol className="msgs">
         {msgs.slice(0, shown).map((m) => (
-          <Row key={`${m.topic}-${m.seq}`} m={m} now={now} />
+          <Row key={`${m.topic}-${m.seq}`} m={m} now={now} old={deployedAt !== undefined && consensusMs(m.consensus) < deployedAt} />
         ))}
       </ol>
       {msgs.length > shown ? (
@@ -39,14 +39,19 @@ export function Feed({ msgs, error, now, topic }: { msgs: TopicMsg[]; error?: st
   );
 }
 
-export function Row({ m, now }: { m: TopicMsg; now: number }) {
+export function Row({ m, now, old = false }: { m: TopicMsg; now: number; old?: boolean }) {
   const g = m.msg;
   const type = g?.type ?? "raw";
   const at = consensusMs(m.consensus);
   return (
-    <li className={`msg t-${/^[a-z]+$/.test(type) ? type : "raw"}`}>
+    <li className={`msg t-${/^[a-z]+$/.test(type) ? type : "raw"}${old ? " old" : ""}`}>
       <div className="msg-head">
         <span className="badge">{type}</span>
+        {old ? (
+          <span className="tag" title="Logged before the current wallet was deployed">
+            previous wallet
+          </span>
+        ) : null}
         {g?.action ? <strong>{g.action}</strong> : null}
         {g?.amount && g.amount !== "0" ? (
           <span>

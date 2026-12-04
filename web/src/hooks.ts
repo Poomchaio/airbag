@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MIRROR_URL, errorText, readSnapshot, type Snapshot } from "./chain.ts";
-import { decodeMessage, type LogMsg } from "./lib.ts";
+import { DEPLOY_BLOCK, MIRROR_URL, errorText, publicClient, readSnapshot, type Snapshot } from "./chain.ts";
+import { decodeMessage, isConsensusTs, type LogMsg } from "./lib.ts";
 
 const CHAIN_POLL_MS = 8_000;
 const TOPIC_POLL_MS = 4_000; // a new HCS message shows within ~4s + mirror lag (target <= 10s)
@@ -17,10 +17,13 @@ function usePoll(fn: () => Promise<void>, ms: number) {
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let gen = 0;
     const run = async () => {
       clearTimeout(timer);
+      const mine = ++gen;
       await fnRef.current();
-      if (alive) timer = setTimeout(run, ms);
+      // Only the newest run re-arms the timer, so a refresh() during a poll never starts a second loop.
+      if (alive && mine === gen) timer = setTimeout(run, ms);
     };
     kick.current = () => void run();
     void run();
@@ -38,12 +41,17 @@ export type PositionState = { snap?: Snapshot; at?: number; error?: string; hist
 /** Polls the wallet + pool. A failed read keeps the last good snapshot and sets `error` (UI shows "stale"). */
 export function usePosition() {
   const [state, setState] = useState<PositionState>({ history: [] });
+  const seq = useRef({ sent: 0, applied: 0 });
   const refresh = usePoll(async () => {
+    const id = ++seq.current.sent;
     try {
       const snap = await readSnapshot();
+      if (id < seq.current.applied) return; // a newer read already landed (refresh() overlapped a poll)
+      seq.current.applied = id;
       const t = Date.now();
       setState((s) => ({ snap, at: t, history: [...s.history, { t, hf: snap.hf }].slice(-HISTORY) }));
     } catch (e) {
+      if (id < seq.current.applied) return;
       setState((s) => ({ ...s, error: errorText(e) }));
     }
   }, CHAIN_POLL_MS);
@@ -51,7 +59,7 @@ export function usePosition() {
 }
 
 export type TopicMsg = { topic: string; seq: number; consensus: string; msg: LogMsg | null; raw: string; live: boolean };
-type MirrorPage = { messages?: { sequence_number: number; consensus_timestamp: string; message: string }[] };
+type MirrorPage = { messages?: { sequence_number: number; consensus_timestamp: unknown; message: string }[] };
 
 /**
  * Polls a topic on the mirror node, newest first. First load takes the latest 50; later polls ask only for
@@ -61,28 +69,29 @@ export function useTopic(topic: string | undefined) {
   const [msgs, setMsgs] = useState<TopicMsg[]>([]);
   const [error, setError] = useState<string>();
   const [at, setAt] = useState<number>();
-  const last = useRef<number | undefined>(undefined);
+  const last = useRef<{ topic: string; seq: number } | undefined>(undefined);
   usePoll(async () => {
     if (!topic) return;
-    const first = last.current === undefined;
-    const q = first ? "order=desc&limit=50" : `order=asc&limit=100&sequencenumber=gt:${last.current}`;
+    const first = last.current?.topic !== topic; // new topic: start over
+    const q = first ? "order=desc&limit=50" : `order=asc&limit=100&sequencenumber=gte:${last.current!.seq + 1}`; // mirror rejects gt:0 (HTTP 400)
     try {
       const res = await fetch(`${MIRROR_URL}/api/v1/topics/${topic}/messages?${q}`);
       if (res.status === 404) throw new Error("topic not found");
       if (!res.ok) throw new Error(`mirror node HTTP ${res.status}`);
       const page = (await res.json()) as MirrorPage;
       const fresh = (page.messages ?? [])
-        .filter((m) => Number.isSafeInteger(m.sequence_number) && typeof m.message === "string")
-        .map((m) => ({ topic, seq: m.sequence_number, consensus: String(m.consensus_timestamp), live: !first, ...decodeMessage(m.message) }));
-      if (fresh.length) {
-        last.current = Math.max(last.current ?? 0, ...fresh.map((m) => m.seq));
-        setMsgs((old) => {
-          const seen = new Set(old.map((m) => m.seq));
-          return [...fresh.filter((m) => !seen.has(m.seq)), ...old].sort((a, b) => b.seq - a.seq).slice(0, MAX_MESSAGES);
-        });
-      } else if (first) {
-        last.current = 0;
-      }
+        .flatMap((m): TopicMsg[] =>
+          Number.isSafeInteger(m.sequence_number) && typeof m.message === "string" && isConsensusTs(m.consensus_timestamp)
+            ? [{ topic, seq: m.sequence_number, consensus: m.consensus_timestamp, live: !first, ...decodeMessage(m.message) }]
+            : [],
+        );
+      const prev = first ? 0 : last.current!.seq;
+      last.current = { topic, seq: Math.max(prev, ...fresh.map((m) => m.seq)) };
+      setMsgs((old) => {
+        const keep = first ? [] : old;
+        const seen = new Set(keep.map((m) => m.seq));
+        return [...fresh.filter((m) => !seen.has(m.seq)), ...keep].sort((a, b) => b.seq - a.seq).slice(0, MAX_MESSAGES);
+      });
       setError(undefined);
       setAt(Date.now());
     } catch (e) {
@@ -100,4 +109,29 @@ export function useNow(ms = 1000) {
     return () => clearInterval(id);
   }, [ms]);
   return now;
+}
+
+/**
+ * Time (ms) of the block that deployed the current wallet. The topic outlives redeploys, so older messages are about
+ * a previous wallet. Retries every 30s until the relay answers; undefined until then (nothing is flagged).
+ */
+export function useDeployTime() {
+  const [at, setAt] = useState<number>();
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () =>
+      publicClient.getBlock({ blockNumber: DEPLOY_BLOCK }).then(
+        (b) => alive && setAt(Number(b.timestamp) * 1000),
+        () => {
+          if (alive) timer = setTimeout(load, 30_000);
+        },
+      );
+    void load();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, []);
+  return at;
 }
