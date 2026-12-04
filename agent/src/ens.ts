@@ -36,7 +36,8 @@ export function changed(want: AgentRecords, known: AgentRecords): AgentRecords {
   return out;
 }
 
-export type EnsUpdater = { update: (r: AgentRecords) => void; flush: () => Promise<void> };
+/** flush(ms): waits for queued writes, at most `ms` when given; resolves false if a write was still pending. */
+export type EnsUpdater = { update: (r: AgentRecords) => void; flush: (ms?: number) => Promise<boolean> };
 
 /**
  * Serial, coalescing writer: at most one sync runs and at most one more waits; newer wants merge into that waiting
@@ -58,7 +59,7 @@ export function makeEnsUpdater(opts: { name: string; rpcUrl: string; key: Hex; o
     account = privateKeyToAccount(opts.key);
   } catch (e) {
     report(new Error(`ENS updates disabled: ${(e as Error).message.split("\n")[0]}`));
-    return { update: () => {}, flush: async () => {} };
+    return { update: () => {}, flush: async () => true };
   }
   const pub = createPublicClient({ chain: sepolia, transport: http(opts.rpcUrl, { timeout: 20_000 }) });
   const wallet = createWalletClient({ account, chain: sepolia, transport: http(opts.rpcUrl, { timeout: 20_000 }) });
@@ -104,13 +105,20 @@ export function makeEnsUpdater(opts: { name: string; rpcUrl: string; key: Hex; o
         .then(
           () => void (failing = false),
           (e: unknown) => {
-            known = undefined; // re-read before the next attempt
+            known = undefined; // re-read the values and the resolver (the owner may re-point the name) before the next attempt
+            resolver = undefined;
             if (!failing) report(e);
             failing = true;
           },
         );
     },
-    flush: () => queue,
+    flush: (ms) => {
+      const done = queue.then(() => true);
+      if (ms === undefined) return done;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)));
+      return Promise.race([done, late]).finally(() => clearTimeout(timer));
+    },
   };
 }
 

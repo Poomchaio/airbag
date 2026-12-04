@@ -305,5 +305,6 @@ while (!stopping) {
   if (PLAN_ONCE) break;
   for (let i = 0; i < config.tickSeconds * 10 && !stopping; i++) await new Promise((r) => setTimeout(r, 100));
 }
-await Promise.all([log.flush(), ens?.flush()]); // the HCS audit log never waits on a Sepolia receipt
-console.log("agent stopped");
+const [, ensDone = true] = await Promise.all([log.flush(), ens?.flush(10_000)]); // HCS never waits on Sepolia; ENS gets 10s
+console.log(ensDone ? "agent stopped" : "agent stopped (ENS update still pending, dropped)");
+if (!ensDone) process.exit(0); // a pending Sepolia receipt poll must not hang shutdown

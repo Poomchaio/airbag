@@ -34,6 +34,6 @@ test("updater: one report per failure streak, queued updates coalesce, a throwin
   let calls = 0;
   const u = makeEnsUpdater({ name: "guardian.airbag.eth", rpcUrl: "http://127.0.0.1:1", key: KEY, onError: () => { calls++; throw new Error("boom"); } });
   for (let i = 0; i < 5; i++) u.update({ status: i % 2 ? "paused" : "active" }); // 1 running + 1 waiting, not 5
-  await u.flush(); // resolves: no unhandled rejection
+  assert.equal(await u.flush(10_000), true); // resolves (no unhandled rejection) and reports the queue drained
   assert.equal(calls, 1);
 });
