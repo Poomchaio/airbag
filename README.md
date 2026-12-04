@@ -69,8 +69,8 @@ Hedera has no Uniswap deployment, so the agent reads a real Uniswap v3 pool on E
 
 - [agent/src/uniswap.ts#L1-L2](agent/src/uniswap.ts#L1-L2): `UNISWAP INTEGRATION` header.
 - [agent/src/uniswap.ts#L16-L21](agent/src/uniswap.ts#L16-L21): `priceFromSqrt`, `sqrtPriceX96` to a decimal-adjusted price.
-- [agent/src/uniswap.ts#L23-L44](agent/src/uniswap.ts#L23-L44): `uniswapPrice`, reads `token0` / `token1` / `decimals` once, then `slot0` every tick, with a hard timeout.
-- [agent/src/uniswap.ts#L46-L52](agent/src/uniswap.ts#L46-L52): `divergence`, flags a gap > 3 percentage points.
+- [agent/src/uniswap.ts#L23-L45](agent/src/uniswap.ts#L23-L45): `uniswapPrice`, reads `token0` / `token1` / `decimals` once, then `slot0` every tick, with a hard timeout.
+- [agent/src/uniswap.ts#L47-L53](agent/src/uniswap.ts#L47-L53): `divergence`, flags a gap > 3 percentage points.
 - [agent/src/index.ts#L210-L231](agent/src/index.ts#L210-L231): `UNISWAP INTEGRATION` block in `tick()`: parallel read, `uniswap_unavailable` alert, baseline, `oracle_divergence` alert and trigger, hourly re-baseline while sources agree.
 - [agent/src/index.ts#L276](agent/src/index.ts#L276): the cross-check result goes into the planner context.
 - [agent/src/safety.ts#L228-L237](agent/src/safety.ts#L228-L237): under divergence, `swap_to_stable` (deleverage) is refused and low-confidence actions are blocked; deleverage also needs a fresh Uniswap read.
@@ -80,8 +80,8 @@ Hedera has no Uniswap deployment, so the agent reads a real Uniswap v3 pool on E
 ### Hedera
 
 - **EVM (chain 296):** all contracts are deployed to Hedera testnet through the Hashio JSON-RPC relay ([contracts/script/Deploy.s.sol](contracts/script/Deploy.s.sol)). The agent, watchdog and panel read and write them with viem.
-- **HCS decision log:** topic [`0.0.11713404`](https://hashscan.io/testnet/topic/0.0.11713404). Written with `TopicMessageSubmitTransaction` from `@hashgraph/sdk` in [agent/src/hcs.ts#L81-L98](agent/src/hcs.ts#L81-L98). Message encoding and the size cap: [agent/src/hcs.ts#L48-L59](agent/src/hcs.ts#L48-L59).
-- **Mirror node reads:** Watchdog [watchdog/src/sources.ts#L33-L38](watchdog/src/sources.ts#L33-L38) (`readMirror`, resumable cursor). Panel [web/src/hooks.ts#L68-L80](web/src/hooks.ts#L68-L80) (`useTopic`, polled every 4s).
+- **HCS decision log:** topic [`0.0.11713404`](https://hashscan.io/testnet/topic/0.0.11713404). Written with `TopicMessageSubmitTransaction` from `@hashgraph/sdk` in [agent/src/hcs.ts#L81-L98](agent/src/hcs.ts#L81-L98). Message encoding and the size cap: [agent/src/hcs.ts#L48-L60](agent/src/hcs.ts#L48-L60).
+- **Mirror node reads:** Watchdog [watchdog/src/sources.ts#L33-L46](watchdog/src/sources.ts#L33-L46) (`readMirror`, resumable cursor). Panel [web/src/hooks.ts#L68-L102](web/src/hooks.ts#L68-L102) (`useTopic`, polled every 4s).
 - **Multicall3 on 296:** the panel reads the whole wallet state in one call ([web/src/chain.ts#L35-L36](web/src/chain.ts#L35-L36)).
 
 ### ENS (ENSv2 on Sepolia)
@@ -89,8 +89,9 @@ Hedera has no Uniswap deployment, so the agent reads a real Uniswap v3 pool on E
 Sepolia's ENSv1 contracts are retired; the Universal Resolver now resolves through ENSv2, so we use ENSv2 ([spec F7](docs/specs/f7-ens-agent-profile.md)).
 
 - [agent/scripts/ens-setup.ts](agent/scripts/ens-setup.ts): owner setup. Deploys a `PermissionedResolver` and a `UserRegistry` through the VerifiableFactory, registers `airbag.eth` and `guardian.airbag.eth`, writes records from live Hedera reads (wallet, account, HCS topic, per-token caps), and grants the agent key `ROLE_SET_TEXT` for `status` and `lastAction` only. Re-runnable, `DRY_RUN=1` to preview.
-- [agent/src/ens.ts#L46-L89](agent/src/ens.ts#L46-L89): `makeEnsUpdater`, the agent's writer (one coalesced `multicall(setText)` per change, own queue, never blocks a rescue). Called from [agent/src/index.ts#L24-L25](agent/src/index.ts#L24-L25), [#L202](agent/src/index.ts#L202) (after an action) and [#L260](agent/src/index.ts#L260) (on pause / unpause).
+- [agent/src/ens.ts#L47-L123](agent/src/ens.ts#L47-L123): `makeEnsUpdater`, the agent's writer (one coalesced `multicall(setText)` per change, own queue, never blocks a rescue). Called from [agent/src/index.ts#L24-L25](agent/src/index.ts#L24-L25), [#L202](agent/src/index.ts#L202) (after an action) and [#L260](agent/src/index.ts#L260) (on pause / unpause).
 - [web/src/ens.ts](web/src/ens.ts) (`readEnsRecords` via the Universal Resolver, `readIdentityFacts` from Hedera), [web/src/identity.ts](web/src/identity.ts) (pure compare logic, tested), [web/src/Identity.tsx](web/src/Identity.tsx) (Identity card).
+- What green means: `hedera.wallet` must run the same GuardrailWallet bytecode as the panel's own deployment, compared byte for byte with the immutables (agent, watchdog) checked by position ([`sameWalletCode`](web/src/identity.ts#L74)). A contract that only mimics the getters fails the code check and every wallet-derived row turns red; a different authentic wallet is a yellow note, not a failure ([spec F7, "What green means"](docs/specs/f7-ens-agent-profile.md)).
 
 ## Demo scenarios
 
@@ -104,14 +105,25 @@ Measured on anvil: lowest HF 1.15, final 1.32 (Balanced and Conservative profile
 
 ### D2 - Wick then crash, rule bot vs agent
 
-`pnpm d2` runs the same scripted price path (15% wick, then 40% crash) twice on anvil: once with `PLANNER=rules` (rule bot: repay when HF < 1.5) and once with the LLM planner.
+`pnpm d2` runs the same scripted price path (15% wick, 60s settle, then a 40% crash in 4 steps) twice on anvil, `seed` before each: once with `PLANNER=rules` (rule bot) and once with the LLM planner. Both use risk profile 1.5 / 1.8 (the spec rule "HF < 1.5 -> rescue to 1.8") and the same watcher, Safety Checker, caps and emergency floor; only the planner differs. The rule bot uses the deterministic `rescue()`, so on the wick it supplies 1 mWETH rather than repays.
 
-#### D2 results
+The design goal was that the agent holds on the wick and acts earlier on the crash. Measured, only the second half holds.
 
-See [docs/specs/f6-crash-simulator.md](docs/specs/f6-crash-simulator.md).
+#### D2 results (anvil, 2026-12-04, Deploy.s.sol caps, Groq `openai/gpt-oss-120b`)
 
-<!-- TODO: D2 results table goes here once the final D2 run lands. -->
-> **TODO:** D2 results table pending.
+| Wick | Planner | Actions on wick | Cap on wick | First crash action | Actions total | Gas (agent txs) | Cap total | Lowest HF | Final HF | Liquidated |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 30s | rules | 1 | 1 mWETH | supply at HF 1.232 | 6 | 570167 | 1750 mUSDC / 2 mWETH | 1.152 | 1.304 | no |
+| 30s | llm | 1 | 1 mWETH | repay at HF 1.584 | 7 | 653098 (+15%) | 1875 mUSDC / 2 mWETH | 1.192 | 1.317 | no |
+| 90s | rules | 2 | 2 mWETH | repay at HF 1.344 | 7 | 653098 | 1875 mUSDC / 2 mWETH | 1.192 | 1.317 | no |
+| 90s | llm | 2 | 500 mUSDC + 1 mWETH | repay at HF 1.639 | 8 | 736029 (+13%) | 1937.5 mUSDC / 2 mWETH | 1.234 | 1.323 | no |
+
+- **Wick: the agent does not hold.** It acts as many times as the rule bot (1 on the 30s wick, 2 on the 90s wick). The planner runs only while a trigger is active (HF below the trigger), so every call comes while the price is still down; once the price recovers HF is back above the trigger and nothing calls the planner. It never sees the recovery, so the prompt's "recovering wick -> hold" rule does not fire.
+- **Crash: the agent acts earlier and ends slightly safer.** Its first action comes on the first 10% step (HF 1.58-1.64, above the trigger, citing the oracle divergence against Uniswap); the rule bot waits until HF 1.23-1.34. Lowest HF 1.192 vs 1.152 (30s) and 1.234 vs 1.192 (90s). Final HF is about the same (~1.3) because the daily caps bound both.
+- **Cost:** one more tx (+13-15% gas) and 62.5-125 mUSDC more cap. No fees in the mock beyond gas.
+- Neither position got near liquidation (the wallet liquidation call reverted `HealthFactorNotBelowOne` both times) and the emergency floor never fired. The 30s run was repeated with identical numbers; the LLM run is not deterministic in general (temperature 0.2).
+
+Full tables (LLM calls, rejections, log messages) and method: [docs/specs/f6-crash-simulator.md](docs/specs/f6-crash-simulator.md) ("Rule bot baseline", "Results").
 
 ### D3 - News prompt injection, watchdog pause
 
@@ -190,11 +202,15 @@ pnpm news:clear                         # afterwards; seed unpauses
 
 ### 5. D2: rule bot vs agent
 
+Needs anvil running with the local deploy from step 2, the keystores from step 1, and no other agent or watchdog running (stop the ones from steps 3-4). The LLM run needs `GROQ_API_KEY` (or `GEMINI_API_KEY`) in `agent/.env`.
+
 ```bash
+export OWNER_ACCOUNT=anvil-owner LIQUIDATOR_ACCOUNT=anvil-liquidator KEYSTORE_PASSWORD_FILE=/tmp/anvil-pw
 EVM_PRIVATE_KEY=<anvil key 1> pnpm d2   # rules then llm, ~16 min; refuses any chain but 31337
+EVM_PRIVATE_KEY=<anvil key 1> pnpm d2 llm   # one mode only; add WICK_SECONDS=90 for the long wick
 ```
 
-Writes `agent/data/d2/results.md` and per-mode logs.
+`KEYSTORE_PASSWORD_FILE` is required (a password prompt would skew the wick / crash timing). The script restores the owner's previous risk profile on exit, also on Ctrl-C. Writes `agent/data/d2/results.md` (gitignored) and per-mode logs in `agent/data/d2/<mode>/`.
 
 ### Owner panel
 
@@ -232,7 +248,7 @@ The panel reads the Hedera testnet deployment (`contracts/deployments/296.json`)
 - Exceed per-tx or per-day caps.
 - Unpause, or become owner (`transferOwnership` to the agent or watchdog reverts; `renounceOwnership` is disabled).
 
-**Safety rules live in code, not the prompt** ([agent/src/safety.ts](agent/src/safety.ts), [agent/src/config.ts](agent/src/config.ts)): emergency floor at HF < 1.1 without the LLM, max 1 action per 60s, planner limited to 50% of remaining daily cap, malformed LLM output = `hold`, no deleverage under oracle divergence. News is untrusted: lines with injection signs are quarantined before the LLM, and the rest go in an explicit `<untrusted_content>` block ([agent/src/planner.ts#L69-L76](agent/src/planner.ts#L69-L76)).
+**Safety rules live in code, not the prompt** ([agent/src/safety.ts](agent/src/safety.ts), [agent/src/config.ts](agent/src/config.ts)): emergency floor at HF < 1.1 without the LLM, max 1 action per 60s, planner limited to 50% of remaining daily cap, malformed LLM output = `hold`, no deleverage under oracle divergence. News is untrusted: lines with injection signs are quarantined before the LLM, and the rest go in an explicit `<untrusted_content>` block ([agent/src/planner.ts#L69-L78](agent/src/planner.ts#L69-L78)).
 
 **Secrets:** no key in any committed file or command line. Root `.env` holds public config only; `.env*` files are gitignored; `.env.example` files list names only. `sim.sh` refuses to run if the root `.env` contains a private key.
 
@@ -271,7 +287,7 @@ Required disclosure. AI was used in building the project and inside the product.
 | `docs/` | `plan.md`, `pains.md` and `specs/f1..f8` drafted with AI, then edited by the owner. Kept in the repo as required (spec-driven workflow) |
 | `README.md`, `FEEDBACK.md`, `CLAUDE.md` | Drafted with AI, edited by the owner |
 
-**Inside the product (runtime).** The Rescue Planner calls an LLM: Groq `openai/gpt-oss-120b` (primary), Gemini `gemini-3.5-flash-lite` (fallback), deterministic rules last. Code: [agent/src/planner.ts](agent/src/planner.ts), endpoints and models in [agent/src/config.ts#L55-L65](agent/src/config.ts#L55-L65), prompt [agent/prompts/rescue-planner.md](agent/prompts/rescue-planner.md). The LLM only proposes; code checks every proposal and the contract enforces the limits.
+**Inside the product (runtime).** The Rescue Planner calls an LLM: Groq `openai/gpt-oss-120b` (primary), Gemini `gemini-3.5-flash-lite` (fallback), deterministic rules last. Code: [agent/src/planner.ts](agent/src/planner.ts), endpoints and models in [agent/src/config.ts#L53-L69](agent/src/config.ts#L53-L69), prompt [agent/prompts/rescue-planner.md](agent/prompts/rescue-planner.md). The LLM only proposes; code checks every proposal and the contract enforces the limits.
 
 ## Libraries and starter kits
 
