@@ -233,8 +233,9 @@ while (!stopping) {
   } catch (e) {
     console.error("[source] error:", safeErr(e)); // mirror node / file hiccup: keep watching
   }
-  // Re-decide on this poll's chain read; without one, wait (a pause tx would not go through either).
-  const decision = pendingPause && chainOk ? pauseDecision(st, pendingPause, Date.now()) : undefined;
+  // A news pause is re-decided on this poll's chain read, so without one it waits. A hard pause does not depend on
+  // it (one failing read, e.g. Hashio eth_getLogs, must not block it forever); pauseWallet checks paused() itself.
+  const decision = pendingPause && (chainOk || pendingPause.kind === "hard") ? pauseDecision(st, pendingPause, Date.now()) : undefined;
   if (pendingPause && decision && !decision.send) {
     log("alert", { detail: `pause_dropped: ${decision.why}; was: ${pendingPause.detail}`.slice(0, 600) });
     [pendingPause, pauseFailures] = [undefined, 0];

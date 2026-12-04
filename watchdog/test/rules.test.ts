@@ -244,6 +244,17 @@ test("restart: HF history survives, so a crash under way is still seen right aft
   assert.match(rescueInProgress(r, T0 + 60_000)!, /HF 1.790 down > 10%/);
 });
 
+test("restart: a stored no-debt HF (1e9 on disk) is Infinity again, not a 15 min high that fakes a 10% drop", () => {
+  const s = st();
+  fromChain(s, snap({ hf: Infinity }), T0); // before seed: no debt
+  fromChain(s, snap({ hf: 1.6, triggerHf: 1.3 }), T0 + 1000); // seed opens the position
+  const r = st();
+  restore(r, roundTrip(save(s, undefined)));
+  assert.equal(r.hfHistory[0].hf, Infinity);
+  fromChain(r, snap({ hf: 1.6, triggerHf: 1.3 }), T0 + 60_000);
+  assert.equal(rescueInProgress(r, T0 + 60_000), null);
+});
+
 test("pending news pause is re-decided before each attempt: dropped when a rescue started since, or when stale; hard pause always sends", () => {
   // Restored news pause, but the position is now below the trigger (crash started while the pause tx kept failing).
   const r = st();

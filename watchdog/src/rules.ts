@@ -219,7 +219,7 @@ export function restore(st: WatchState, saved: Saved): PendingPause | undefined 
   st.actionTimes = nums(saved.actionTimes);
   st.rescueActionMs = typeof saved.rescueActionMs === "number" ? saved.rescueActionMs : 0;
   st.hfHistory = Array.isArray(saved.hfHistory)
-    ? saved.hfHistory.filter((h) => h && typeof h.ms === "number" && typeof h.hf === "number").map((h) => ({ ms: h.ms, hf: h.hf, price: typeof h.price === "number" ? h.price : NaN }))
+    ? saved.hfHistory.filter((h) => h && typeof h.ms === "number" && typeof h.hf === "number").map((h) => ({ ms: h.ms, hf: h.hf >= 1e9 ? Infinity : h.hf, price: typeof h.price === "number" ? h.price : NaN }))
     : [];
   for (const k of Array.isArray(saved.chainFired) ? saved.chainFired : []) if (typeof k === "string" && k.startsWith("chain:")) st.fired.add(k);
   const p = saved.pendingPause;

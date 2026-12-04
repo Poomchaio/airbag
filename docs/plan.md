@@ -155,6 +155,7 @@ Day 3 next:
 - Agent reads the risk profile from the redeployed testnet wallet. The `risk_profile_unavailable` alert at topic seq 10 (and HCS seq 1-13 overall) is from the old wallet; the F5 feed shows the whole topic.
 - [ ] **TODO (owner): F5 owner flow on testnet.** Import the owner key into MetaMask, `pnpm --filter web dev`, connect, then Pause / Unpause and set a preset; check the tx links and that the agent picks up the new profile. Set `VITE_WATCHDOG_TOPIC_ID` in `web/.env` once the watchdog topic exists. Host the build (Cloudflare Pages / Vercel) for the submission link.
 - D2 rule bot baseline: rule logic exists (`PLANNER=rules`), side-by-side run not done.
+- [ ] TODO (watchdog, deferred nits from the last review): an old-format `cursor.json` without `wallet` is discarded once, so the mirror `seq` restarts from the 60s lookback; a pending news pause keeps its first `atMs` (a newer injection does not refresh the 10 min expiry); `atMs` is the read time, not the message `ts`; the `news_alerts_kept_local` summary can use a `news_injection` slot (`newsAlertBudget.summary` in `agent/src/safety.ts`).
 
 ## Open questions
 
