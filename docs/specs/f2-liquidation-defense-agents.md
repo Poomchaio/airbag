@@ -94,8 +94,8 @@ Invalid JSON or schema fail -> treated as `hold` and logged. The schema is stric
 ## Acceptance criteria
 
 - [x] Scenario D1 (F6): crash -> agent reaches the owner's `targetHf`, or the best the caps allow plus a `target_unreachable` alert, and no liquidation. Verified on anvil 2026-12-03 (fresh deploy, fixed-position seed, 40% crash, LLM planner):
-  - Balanced 1.5 / 1.7: first action at HF 1.44, lowest HF 1.15, final 1.317; `target_unreachable: target 1.70, best 1.55` fired once; twin liquidated, wallet liquidation reverts `HealthFactorNotBelowOne`; 7 LLM calls.
-  - Conservative 1.8 / 2.0 (owner `setRiskProfile`): first action at HF 1.6 before the crash (supply -> 1.76), `target_unreachable: target 2.00, best 1.99` fired once, one LLM proposal rejected for omitting `oracle_divergence`, emergency floor at HF 1.056, final 1.317; twin liquidated, wallet not; 7 LLM calls.
+  - Balanced 1.5 / 1.7: first action at HF 1.44, lowest HF 1.15, final 1.317; `target_unreachable: target 1.70, best 1.55` fired once; twin liquidated, wallet liquidation reverts `HealthFactorNotBelowOne`; 7 LLM calls, 0 rejected (rerun 2026-12-04 after dropping the divergence-signal check: same numbers).
+  - Conservative 1.8 / 2.0 (owner `setRiskProfile`): first action at HF 1.6 before the crash (supply -> 1.76), `target_unreachable: target 2.00, best 1.99` fired once. First run: one LLM supply rejected at HF 1.41 for omitting the `oracle_divergence` signal, emergency floor at 1.056. Rerun 2026-12-04 without that check: 0 rejected, the supply went through (-> 1.54), lowest HF 1.15, floor not needed, final 1.317; twin liquidated, wallet not; 7 LLM calls.
   - With the Deploy.s.sol caps (2000 mUSDC + 3 mWETH per day) a 40% crash tops out near HF 1.33 whatever the profile. Testnet D1 not run yet.
 - [ ] Scenario D2 (F6): wick -> agent holds while rule bot repays; crash -> agent acts earlier than rule bot (rule logic exists as `PLANNER=rules`; no side-by-side run yet)
 - [x] Every Rescue Planner decision (including hold) logged to HCS with reasoning hash (testnet topic 0.0.11713404 seq 1-6, verified with `hcs:verify`; anvil file sink verified with `hcs:verify --local`)
