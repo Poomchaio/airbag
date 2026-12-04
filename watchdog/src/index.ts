@@ -26,7 +26,8 @@ const MIRROR_URL = env.MIRROR_URL ?? "https://testnet.mirrornode.hedera.com";
 const POLICY = (env.INJECTION_POLICY ?? "pause_if_healthy") as Policy;
 if (!POLICIES.includes(POLICY)) throw new Error(`INJECTION_POLICY must be one of ${POLICIES.join(" | ")}, got "${POLICY}"`);
 const DEFAULT_TRIGGER_HF = 1.5; // wallets without triggerHf() (pre risk profile): the agent's Balanced default
-const DATA = `${new URL("..", import.meta.url).pathname}data/`;
+// Cursor + own local log. WATCHDOG_DATA_DIR lets local demos keep their own, so they never touch the testnet cursor.
+const DATA = env.WATCHDOG_DATA_DIR ? `${env.WATCHDOG_DATA_DIR.replace(/\/+$/, "")}/` : `${new URL("..", import.meta.url).pathname}data/`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const walletAbi = parseAbi([
