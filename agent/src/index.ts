@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
+import { lastActionText, makeEnsUpdater } from "./ens.ts";
 import { makeLogger, safeErr, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
 import { check, knownAddresses, maxAmount, newsAlertBudget, NO_PLAN, plannerDue, rescue, screenNews, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
@@ -19,6 +20,10 @@ const chain = await connect();
 const sink = config.hcsSink ?? (chain.chainId === 31337 ? "file" : "hcs");
 const log = makeLogger({ agent: sink === "hcs" ? config.hederaAccountId! : chain.agentAddress, sink, topicId: config.hcsTopicId, accountId: config.hederaAccountId, key: config.hederaKey });
 const known = knownAddresses(chain.dep, [chain.agentAddress]);
+// F7: live ENS profile. Best effort on its own queue: never awaited by a tick or a rescue; one alert per failure streak.
+const ens = config.ensName && config.evmKey && chain.chainId !== 31337
+  ? makeEnsUpdater({ name: config.ensName, rpcUrl: config.ensRpcUrl, key: config.evmKey, onError: (e) => log("alert", { detail: `ens_update_failed: ${safeErr(e)}` }), onOk: (r, tx) => console.log(`[ens] ${Object.keys(r).join(", ")} -> ${tx}`) })
+  : undefined;
 console.log(`airbag agent: chain ${chain.chainId}, wallet ${chain.dep.wallet}, signer ${chain.agentAddress}, planner ${config.planner}, log sink ${sink}${sink === "hcs" ? ` topic ${config.hcsTopicId}` : ""}`);
 
 const history: { t: number; price: number; hf: number }[] = [];
@@ -192,7 +197,10 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
   }
   if (sent.status === "send_failed") return log("alert", { ...fields, detail: `send status unknown: ${safeErr(sent.error)}` });
   const hf = await chain.readState().then((a) => round(a.hf), () => undefined);
-  if (sent.status === "success") log("action", { ...fields, hf, tx: sent.hash });
+  if (sent.status === "success") {
+    log("action", { ...fields, hf, tx: sent.hash });
+    ens?.update({ status: "active", lastAction: lastActionText(proposal.action, proposal.amount, sent.hash) });
+  }
   else if (sent.status === "reverted") log("blocked", { ...fields, hf, tx: sent.hash, detail: "reverted onchain" });
   else log("alert", { ...fields, hf, tx: sent.hash, detail: "tx sent, receipt not confirmed within 60s" });
 }
@@ -249,6 +257,7 @@ async function tick() {
   }
   if (s.hf >= s.triggerHf) unreachableAlerted = false;
 
+  ens?.update({ status: s.paused ? "paused" : "active" }); // writes only on a change
   if (s.paused) return console.log("wallet paused: agent idle");
   const uniOk = uni !== undefined;
   const context = {
@@ -296,5 +305,6 @@ while (!stopping) {
   if (PLAN_ONCE) break;
   for (let i = 0; i < config.tickSeconds * 10 && !stopping; i++) await new Promise((r) => setTimeout(r, 100));
 }
+await ens?.flush();
 await log.flush();
 console.log("agent stopped");
