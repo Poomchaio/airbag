@@ -199,7 +199,12 @@ const eac = parseAbi([
   "function getAssigneeCount(uint256 resource, uint256 roleBitmap) view returns (uint256 counts, uint256 mask)",
 ]);
 // Previous agent keys (after a key rotation) to strip of their status / lastAction grant: ENS_REVOKE_AGENTS=0x..,0x..
-const revokeFrom = (env.ENS_REVOKE_AGENTS ?? "").split(",").map((a) => a.trim()).filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a) && a.toLowerCase() !== agent.toLowerCase()) as Address[];
+const revokeFrom = (env.ENS_REVOKE_AGENTS ?? "").split(",").map((a) => a.trim()).filter((a) => {
+  if (!a) return false;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(a)) return void console.warn(`WARNING: ENS_REVOKE_AGENTS entry "${a}" is not an address, skipped.`);
+  if (a.toLowerCase() === agent.toLowerCase()) return void console.warn(`WARNING: ENS_REVOKE_AGENTS entry ${a} is the current agent, skipped.`);
+  return true;
+}) as Address[];
 const grants: Hex[] = [];
 const revokes: Hex[] = [];
 for (const key of AGENT_KEYS) {

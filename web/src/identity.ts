@@ -12,7 +12,7 @@ export type Records = Record<string, string>; // "" = not set
 type Fact<T> = ({ ok: true } & T) | { ok: false; error: string } | undefined; // undefined = still loading
 export type TokenFact = { ok: true; symbol: string; maxPerTx: string; dailyCap: string } | { ok: false; error: string };
 export type Facts = {
-  // code: hedera.wallet's runtime code equals this panel's Guardrail Wallet code (immutables masked, see sameWalletCode)
+  // code: hedera.wallet's runtime code equals this panel's Guardrail Wallet code (immutables compared by position, see sameWalletCode)
   wallet: Fact<{ agent: string; paused: boolean; code: "match" | "mismatch" }>;
   account: Fact<{ evm: string }>; // mirror node: EVM address of hedera.account
   topic: Fact<{ payers: string[]; newestMs?: number }>; // payers of the newest messages
