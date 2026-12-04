@@ -12,6 +12,8 @@ contracts/cache/
 contracts/broadcast/
 # local anvil deployments (chain 31337) are throwaway
 contracts/deployments/31337.json
+# throwaway anvil keystores + generated password (contracts/script/demo.sh)
+contracts/.demo-keystores/
 
 # build / misc
 dist/
