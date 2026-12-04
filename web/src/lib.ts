@@ -48,13 +48,26 @@ export function presetFor(trigger: number, target: number): string {
   return PRESETS.find((p) => near(p.trigger, trigger) && near(p.target, target))?.id ?? "custom";
 }
 
-/** Same rule as GuardrailWallet.setRiskProfile: 1.2 <= trigger < target <= 3. Returns an error message or null. */
-export function profileError(trigger: number, target: number): string | null {
-  if (!Number.isFinite(trigger) || !Number.isFinite(target)) return "Enter both numbers.";
-  if (trigger < MIN_TRIGGER_HF) return `Trigger must be at least ${MIN_TRIGGER_HF}.`;
-  if (target <= trigger) return "Target must be above trigger.";
-  if (target > MAX_TARGET_HF) return `Target must be at most ${MAX_TARGET_HF}.`;
-  return null;
+const WAD = 10n ** 18n;
+const MIN_TRIGGER_WAD = (WAD * 12n) / 10n;
+const MAX_TARGET_WAD = 3n * WAD;
+
+/**
+ * Form text -> 1e18 fixed-point args for setRiskProfile, checked with the contract's rule
+ * (1.2 <= trigger < target <= 3) on the bigints that will be sent. Plain decimals only (no exponent, max 18 places).
+ */
+export function parseProfile(triggerText: string, targetText: string): { args: readonly [bigint, bigint] } | { error: string } {
+  const wad = (s: string) => {
+    const m = /^(\d{1,3})(?:\.(\d{0,18}))?$/.exec(s.trim());
+    return m ? BigInt(m[1]) * WAD + BigInt((m[2] ?? "").padEnd(18, "0") || "0") : null;
+  };
+  const trigger = wad(triggerText);
+  const target = wad(targetText);
+  if (trigger === null || target === null) return { error: "Enter both as plain decimals, e.g. 1.5." };
+  if (trigger < MIN_TRIGGER_WAD) return { error: `Trigger must be at least ${MIN_TRIGGER_HF}.` };
+  if (target <= trigger) return { error: "Target must be above trigger." };
+  if (target > MAX_TARGET_WAD) return { error: `Target must be at most ${MAX_TARGET_HF}.` };
+  return { args: [trigger, target] };
 }
 
 /** One decoded HCS message. Every field is attacker-influenced text: render as text only. */
@@ -104,6 +117,8 @@ export function decodeMessage(b64: string): { msg: LogMsg | null; raw: string } 
 export const isTxHash = (s: string | undefined): s is string => !!s && /^0x[0-9a-fA-F]{64}$/.test(s);
 export const isTopicId = (s: string | undefined): s is string => !!s && /^0\.0\.\d+$/.test(s);
 
+/** Mirror consensus timestamp is "seconds.nanos"; anything else is dropped (a NaN date would throw in render). */
+export const isConsensusTs = (s: unknown): s is string => typeof s === "string" && /^\d{1,12}\.\d{1,9}$/.test(s);
 /** Mirror consensus timestamp "seconds.nanos" -> ms. */
 export const consensusMs = (ts: string) => Number(ts.split(".")[0]) * 1000;
 

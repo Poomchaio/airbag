@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { parseUnits, type Address } from "viem";
+import type { Address } from "viem";
 import { HASHSCAN, type Snapshot } from "./chain.ts";
-import { PRESETS, fmtNum, presetFor, profileError } from "./lib.ts";
+import { PRESETS, fmtNum, parseProfile, presetFor } from "./lib.ts";
 import { Skeleton } from "./Position.tsx";
 import { sendOwnerTx, type TxState } from "./wallet.ts";
 
@@ -53,37 +53,36 @@ export function Guardrails({ snap, account, onTx }: { snap?: Snapshot; account?:
 
 function OwnerControls({ snap, account, onTx }: { snap: Snapshot; account: Address; onTx: () => void }) {
   const [tx, setTx] = useState<TxState>({ status: "idle" });
-  const [preset, setPreset] = useState(() => presetFor(snap.trigger, snap.target));
-  const [trigger, setTrigger] = useState(String(snap.trigger));
-  const [target, setTarget] = useState(String(snap.target));
+  // null = untouched: the form follows the onchain profile (also after a script or another tab changes it).
+  const [edit, setEdit] = useState<{ preset: string; trigger: string; target: string } | null>(null);
+  const preset = edit?.preset ?? presetFor(snap.trigger, snap.target);
+  const trigger = edit?.trigger ?? String(snap.trigger);
+  const target = edit?.target ?? String(snap.target);
   const busy = tx.status === "pending" || tx.status === "sent";
-  const err = profileError(Number(trigger), Number(target));
-  const unchanged = Number(trigger) === snap.trigger && Number(target) === snap.target;
+  const parsed = parseProfile(trigger, target);
+  const err = "error" in parsed ? parsed.error : null;
+  const unchanged = !edit || (Number(trigger) === snap.trigger && Number(target) === snap.target);
 
   const run = (call: Parameters<typeof sendOwnerTx>[1], label: string) =>
     sendOwnerTx(account, call, label, (s) => {
       setTx(s);
+      if (s.status === "confirmed" && call.functionName === "setRiskProfile") setEdit(null);
       if (s.status === "confirmed" || s.status === "reverted") onTx();
     });
 
   const pick = (id: string) => {
-    setPreset(id);
     const p = PRESETS.find((x) => x.id === id);
-    if (p) {
-      setTrigger(String(p.trigger));
-      setTarget(String(p.target));
-    }
+    setEdit({ preset: id, trigger: p ? String(p.trigger) : trigger, target: p ? String(p.target) : target });
   };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (err || busy) return;
-    // String -> 1e18 fixed point without float error (parseUnits takes the decimal text).
-    run({ functionName: "setRiskProfile", args: [parseUnits(trigger, 18), parseUnits(target, 18)] }, "Set risk profile");
+    if ("error" in parsed || busy) return;
+    run({ functionName: "setRiskProfile", args: parsed.args }, "Set risk profile");
   };
 
   return (
-    <div className="owner" aria-labelledby="owner-h">
+    <section className="owner" aria-labelledby="owner-h">
       <h3 id="owner-h">Owner controls</h3>
       <button
         type="button"
@@ -94,7 +93,7 @@ function OwnerControls({ snap, account, onTx }: { snap: Snapshot; account: Addre
         {snap.paused ? "Unpause agent" : "Pause agent"}
       </button>
 
-      <form onSubmit={submit} className="profile-form">
+      <form onSubmit={submit} className="profile-form" noValidate>
         <fieldset>
           <legend>Risk profile</legend>
           <div className="presets">
@@ -112,16 +111,11 @@ function OwnerControls({ snap, account, onTx }: { snap: Snapshot; account: Addre
             <label>
               Trigger HF
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="0.05"
-                min={1.2}
-                max={3}
+                autoComplete="off"
                 value={trigger}
-                onChange={(e) => {
-                  setPreset("custom");
-                  setTrigger(e.target.value);
-                }}
+                onChange={(e) => setEdit({ preset: "custom", trigger: e.target.value, target })}
                 aria-invalid={!!err}
                 aria-describedby="profile-err"
               />
@@ -129,16 +123,11 @@ function OwnerControls({ snap, account, onTx }: { snap: Snapshot; account: Addre
             <label>
               Target HF
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="0.05"
-                min={1.2}
-                max={3}
+                autoComplete="off"
                 value={target}
-                onChange={(e) => {
-                  setPreset("custom");
-                  setTarget(e.target.value);
-                }}
+                onChange={(e) => setEdit({ preset: "custom", trigger, target: e.target.value })}
                 aria-invalid={!!err}
                 aria-describedby="profile-err"
               />
@@ -153,7 +142,7 @@ function OwnerControls({ snap, account, onTx }: { snap: Snapshot; account: Addre
         </fieldset>
       </form>
       <TxStatus tx={tx} />
-    </div>
+    </section>
   );
 }
 
