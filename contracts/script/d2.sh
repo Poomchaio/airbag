@@ -17,6 +17,10 @@
 # Knobs: WICK_PCT, WICK_SECONDS (sim.sh, default 30), SETTLE_SECONDS (after the wick, default 60), CRASH_PCT,
 # AFTER_CRASH_SECONDS (default 240).
 set -euo pipefail
+# Absolute before any cd (this script and sim.sh change directory); empty stays empty.
+if [[ -n ${KEYSTORE_PASSWORD_FILE:-} && -f $KEYSTORE_PASSWORD_FILE ]]; then
+  KEYSTORE_PASSWORD_FILE=$(cd "$(dirname "$KEYSTORE_PASSWORD_FILE")" && pwd)/$(basename "$KEYSTORE_PASSWORD_FILE")
+fi
 cd "$(dirname "$0")/../.."
 export RPC_URL=http://127.0.0.1:8545 # never testnet
 die() { echo "d2: $*" >&2; exit 1; }
@@ -25,7 +29,8 @@ chain=$(cast chain-id --rpc-url "$RPC_URL" 2>/dev/null || true)
 [[ -n ${EVM_PRIVATE_KEY:-} ]] || die "set EVM_PRIVATE_KEY to anvil's public account 1 key"
 [[ -n ${OWNER_ACCOUNT:-} && -n ${LIQUIDATOR_ACCOUNT:-} ]] || die "set OWNER_ACCOUNT and LIQUIDATOR_ACCOUNT (keystore names)"
 [[ -r ${KEYSTORE_PASSWORD_FILE:-} ]] || die "set KEYSTORE_PASSWORD_FILE (prompts would skew the timing)"
-! pgrep -f 'src/index.ts' >/dev/null || die "an agent or watchdog is already running (pgrep -f src/index.ts); stop it first"
+if running=$(pgrep -fl 'src/index.ts'); then die "an agent or watchdog is already running, stop it first:
+$running"; fi
 export OWNER_ACCOUNT LIQUIDATOR_ACCOUNT KEYSTORE_PASSWORD_FILE
 modes=("$@")
 [[ ${#modes[@]} -gt 0 ]] || modes=(rules llm)
@@ -53,7 +58,7 @@ PREV_PROFILE=("$prev_trigger" "$prev_target")
 stop_run() {
   if [[ -n $sampler ]]; then kill "$sampler" 2>/dev/null || true; fi
   if [[ -n $agent ]]; then
-    kill -INT "$agent" 2>/dev/null || true
+    kill -TERM "$agent" 2>/dev/null || true # TERM: a background job ignores SIGINT until node installs its handler
     wait "$agent" 2>/dev/null || true
   fi
   agent='' sampler=''
@@ -64,7 +69,7 @@ cleanup() {
     echo "d2: could not restore the risk profile ${PREV_PROFILE[*]}" >&2
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM # runs the EXIT trap
+trap 'exit 130' INT TERM # runs the EXIT trap. An interrupted run leaves the oracle at the dropped price until the next seed.
 
 run() {
   local mode=$1 dir=$OUT/$1
@@ -101,6 +106,7 @@ run() {
   nap "$AFTER_CRASH_SECONDS"
   local final
   final=$(hf)
+  kill -0 "$agent" 2>/dev/null || echo "d2: WARNING agent died mid-run, see $dir/agent.log" >&2
   stop_run
 
   local log=$dir/hcs-local.jsonl
