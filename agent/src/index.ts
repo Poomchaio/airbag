@@ -6,30 +6,19 @@
 //   pnpm --filter agent dev                 # run the loop
 //   PLAN_ONCE=1 pnpm --filter agent dev     # one forced planner decision, logged, no tx sent, then exit
 import { readFileSync } from "node:fs";
-import { BaseError, ContractFunctionRevertedError } from "viem";
 import { connect } from "./chain.ts";
 import { config, DATA_DIR } from "./config.ts";
-import { makeLogger, storeReasoning } from "./hcs.ts";
+import { makeLogger, safeErr, storeReasoning } from "./hcs.ts";
 import { plan, hold, type Proposal } from "./planner.ts";
-import { check, maxAmount, NO_PLAN, plannerDue, rescue, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
+import { check, injectionSign, knownAddresses, maxAmount, NO_PLAN, plannerDue, rescue, targetUnreachable, type PlanMemo, type State } from "./safety.ts";
 import { divergence, uniswapPrice } from "./uniswap.ts";
 
 const PLAN_ONCE = process.env.PLAN_ONCE === "1";
 const round = (x: number, d = 4) => (Number.isFinite(x) ? Number(x.toFixed(d)) : x);
-/** Error text safe for the public HCS log: decoded revert name + viem's short message, URLs (may embed RPC keys) redacted. */
-const safeErr = (e: unknown) => {
-  console.error(e); // full error to stdout only
-  const err = e as { shortMessage?: string; message?: string };
-  const rev = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
-  const revName = rev instanceof ContractFunctionRevertedError ? rev.data?.errorName : undefined;
-  // viem errors: the one-line shortMessage (their full message carries request details and URLs).
-  const text = `${revName ? `${revName}: ` : ""}${(err?.shortMessage ?? err?.message ?? "error").split("\n")[0]}`;
-  return text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, "<rpc>").slice(0, 300); // http(s), ws(s), ... URLs
-};
-
 const chain = await connect();
 const sink = config.hcsSink ?? (chain.chainId === 31337 ? "file" : "hcs");
 const log = makeLogger({ agent: sink === "hcs" ? config.hederaAccountId! : chain.agentAddress, sink, topicId: config.hcsTopicId, accountId: config.hederaAccountId, key: config.hederaKey });
+const known = knownAddresses([...Object.values(chain.dep), chain.agentAddress]);
 console.log(`airbag agent: chain ${chain.chainId}, wallet ${chain.dep.wallet}, signer ${chain.agentAddress}, planner ${config.planner}, log sink ${sink}${sink === "hcs" ? ` topic ${config.hcsTopicId}` : ""}`);
 
 const history: { t: number; price: number; hf: number }[] = [];
@@ -94,7 +83,7 @@ function readNews(): string[] {
 }
 
 type Snap = { s: State; div: boolean; uniOk: boolean; uni?: number; triggers: string[]; context: object };
-type Meta = { source: string; attempts?: string[]; raw?: string; error?: string };
+type Meta = { source: string; attempts?: string[]; raw?: string; error?: string; newsInjection?: string };
 
 function emergencyProposal(s: State, div: boolean, uniOk: boolean): Proposal | null {
   // Deterministic, no LLM: one capped repay / supply (deleverage only with a fresh, agreeing Uniswap read) toward HF 1.3.
@@ -124,9 +113,15 @@ async function decide(kind: "emergency" | "planner", snap: Snap): Promise<void> 
     meta = { source: "emergency_floor" };
     if (proposal.action === "hold") lastEmergencyHoldMs = Date.now();
   } else {
-    const r = await plan(s, snap.context, readNews(), div, snap.uniOk);
+    const news = readNews();
+    const r = await plan(s, snap.context, news, div, snap.uniOk);
     proposal = r.proposal;
-    meta = { source: r.source, attempts: r.attempts, raw: r.raw, error: r.error };
+    // Injection check in code, not only in the LLM (D3): an untrusted news line naming an unknown address or a
+    // transfer tags the decision, so the Watchdog sees it whatever the model answered. Tag first: encodeMsg
+    // trims signals from the end.
+    const newsInjection = news.map((l) => injectionSign(l, known)).find(Boolean) ?? undefined;
+    if (newsInjection) proposal = { ...proposal, signals: ["injection_attempt", ...proposal.signals.filter((x) => x !== "injection_attempt")].slice(0, 10) };
+    meta = { source: r.source, attempts: r.attempts, raw: r.raw, error: r.error, newsInjection };
     // The planner can take up to 2 x 20s: check against fresh state, and let the floor take over if HF fell below it.
     const fresh = await chain.readState().catch((e: unknown) => (safeErr(e), undefined));
     if (fresh) {

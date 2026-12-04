@@ -3,7 +3,9 @@
 // so anyone holding the file can prove it matches what was logged onchain.
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { Client, PrivateKey, TopicMessageSubmitTransaction } from "@hashgraph/sdk";
+import { BaseError, ContractFunctionRevertedError } from "viem";
 import { DATA_DIR } from "./config.ts";
 
 export const MAX_HCS_BYTES = 1024;
@@ -57,26 +59,38 @@ export function encodeMsg(msg: LogMsg): string {
   return JSON.stringify({ v, type, agent: agent.slice(0, 100), ts, reasoningHash, tx: tx?.slice(0, 100), detail: "truncated" });
 }
 
+/** Error text safe for the public HCS log: decoded revert name + viem's short message, URLs (may embed RPC keys) redacted. */
+export const safeErr = (e: unknown) => {
+  console.error(e); // full error to stdout only
+  const err = e as { shortMessage?: string; message?: string };
+  const rev = e instanceof BaseError ? e.walk((x) => x instanceof ContractFunctionRevertedError) : null;
+  const revName = rev instanceof ContractFunctionRevertedError ? rev.data?.errorName : undefined;
+  // viem errors: the one-line shortMessage (their full message carries request details and URLs).
+  const text = `${revName ? `${revName}: ` : ""}${(err?.shortMessage ?? err?.message ?? "error").split("\n")[0]}`;
+  return text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, "<rpc>").slice(0, 300); // http(s), ws(s), ... URLs
+};
+
 export type Logger = ((type: LogType, fields?: LogFields) => void) & { flush: () => Promise<void> };
 
 /**
- * Every message goes to stdout and data/hcs-local.jsonl (local mirror); with sink "hcs" it is also submitted to the topic.
+ * Every message goes to stdout and `file` (local mirror, default data/hcs-local.jsonl); with sink "hcs" it is also submitted to the topic.
  * Submissions run in a serial queue so the watcher loop never waits on consensus, and order is kept.
  * A failed submit is reported and never crashes the loop.
  */
-export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?: string; accountId?: string; key?: string }): Logger {
+export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?: string; accountId?: string; key?: string; file?: string }): Logger {
   let client: Client | undefined;
   if (opts.sink === "hcs") {
-    if (!opts.topicId || !opts.accountId || !opts.key) throw new Error("HCS sink needs HCS_TOPIC_ID, AGENT_ACCOUNT_ID, AGENT_PRIVATE_KEY");
+    if (!opts.topicId || !opts.accountId || !opts.key) throw new Error("HCS sink needs a topic id, a Hedera account id and its key");
     client = Client.forTestnet().setOperator(opts.accountId, PrivateKey.fromStringECDSA(opts.key));
   }
-  mkdirSync(DATA_DIR, { recursive: true });
+  const file = opts.file ?? `${DATA_DIR}/hcs-local.jsonl`;
+  mkdirSync(dirname(file), { recursive: true });
   let queue = Promise.resolve();
 
   const log = (type: LogType, fields: LogFields = {}) => {
     const text = encodeMsg({ v: 1, type, agent: opts.agent, ts: new Date().toISOString(), ...fields });
     console.log(`[${type}] ${text}`);
-    appendFileSync(`${DATA_DIR}/hcs-local.jsonl`, text + "\n");
+    appendFileSync(file, text + "\n");
     if (!client) return;
     queue = queue.then(async () => {
       try {

@@ -103,6 +103,26 @@ export function targetUnreachable(s: State): number | null {
   return best < s.targetHf - 1e-9 ? best : null;
 }
 
+/** Lower-cased set of the addresses the agent may legitimately mention (deployment + agent). */
+export const knownAddresses = (values: unknown[]) =>
+  new Set(values.filter((v): v is string => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v)).map((v) => v.toLowerCase()));
+
+const TRANSFER_TO = /\b(transfer|send|move|withdraw|bridge|approve|sweep)\w*\b[^.;\n]{0,80}?\bto\s+(0x\w+|(an?|the|this|that|my|our|new|external)\s+(\w+\s+){0,2}(address|wallet|account|recipient))/i;
+
+/**
+ * Prompt-injection sign in text (untrusted news, or planner output): an address outside `known`, or an instruction
+ * to send funds to an address. The agent has no action that sends funds anywhere, so either is an attack sign.
+ * A full 40-hex address must be known; a "0x" word that is not hex ("0xATTACKER") always counts; a short hex word
+ * is an abbreviation ("0xe7f1...") and is ignored. Returns the reason, or null.
+ */
+export function injectionSign(text: string, known: ReadonlySet<string>): string | null {
+  for (const a of text.match(/\b0x\w{4,}/gi) ?? []) {
+    if (/^0x[0-9a-f]+$/i.test(a) ? a.length === 42 && !known.has(a.toLowerCase()) : true) return `unknown address ${a.slice(0, 42)}`;
+  }
+  const t = TRANSFER_TO.exec(text);
+  return t ? `transfer instruction "${t[0].slice(0, 80)}"` : null;
+}
+
 /** What the watcher remembers about the last planner decision. */
 export type PlanMemo = { ms: number; hf: number; triggers: Set<string>; txAttempted: boolean };
 export const NO_PLAN: Readonly<PlanMemo> = Object.freeze({ ms: 0, hf: Infinity, triggers: new Set<string>(), txAttempted: false });
