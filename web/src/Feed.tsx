@@ -1,0 +1,84 @@
+import { useState } from "react";
+import { HASHSCAN, tokenSymbol } from "./chain.ts";
+import type { TopicMsg } from "./hooks.ts";
+import { ago, consensusMs, fmtHf, isTxHash } from "./lib.ts";
+
+const PAGE = 30;
+
+/** Decision log. All message text is rendered as React text nodes (escaped): it can carry attacker-influenced strings. */
+export function Feed({ msgs, error, now, topic }: { msgs: TopicMsg[]; error?: string; now: number; topic?: string }) {
+  const [shown, setShown] = useState(PAGE);
+  return (
+    <section className="card feed" aria-labelledby="feed-h">
+      <div className="card-head">
+        <h2 id="feed-h">Live decisions</h2>
+        {topic ? (
+          <a className="small" href={`${HASHSCAN}/topic/${topic}`} target="_blank" rel="noreferrer">
+            Topic {topic}
+          </a>
+        ) : null}
+      </div>
+      {!topic ? <p className="muted">No HCS topic configured (set VITE_HCS_TOPIC_ID).</p> : null}
+      {error ? (
+        <p className="warn small" role="status">
+          Mirror node unreachable ({error}). Showing the last messages received.
+        </p>
+      ) : null}
+      {topic && msgs.length === 0 && !error ? <p className="muted">No decisions logged yet.</p> : null}
+      <ol className="msgs">
+        {msgs.slice(0, shown).map((m) => (
+          <Row key={`${m.topic}-${m.seq}`} m={m} now={now} />
+        ))}
+      </ol>
+      {msgs.length > shown ? (
+        <button type="button" className="btn ghost" onClick={() => setShown((s) => s + PAGE)}>
+          Show older
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+export function Row({ m, now }: { m: TopicMsg; now: number }) {
+  const g = m.msg;
+  const type = g?.type ?? "raw";
+  const at = consensusMs(m.consensus);
+  return (
+    <li className={`msg t-${/^[a-z]+$/.test(type) ? type : "raw"}`}>
+      <div className="msg-head">
+        <span className="badge">{type}</span>
+        {g?.action ? <strong>{g.action}</strong> : null}
+        {g?.amount && g.amount !== "0" ? (
+          <span>
+            {g.amount} {tokenSymbol(g.asset)}
+          </span>
+        ) : null}
+        {g?.hf !== undefined ? <span className="muted">HF {fmtHf(g.hf)}</span> : null}
+        {g?.confidence !== undefined ? <span className="muted">conf {g.confidence.toFixed(2)}</span> : null}
+        <time className="muted small push" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()}>
+          {ago(now - at)}
+        </time>
+      </div>
+      {g?.reasoning ? <p className="reason">{g.reasoning}</p> : null}
+      {g?.detail ? <p className="detail small">{g.detail}</p> : null}
+      {!g ? <p className="detail small">{m.raw || "(undecodable message)"}</p> : null}
+      {g?.signals?.length ? (
+        <ul className="signals" aria-label="Signals">
+          {g.signals.map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="msg-links small">
+        <a href={`${HASHSCAN}/transaction/${m.consensus}`} target="_blank" rel="noreferrer">
+          HCS #{m.seq}
+        </a>
+        {isTxHash(g?.tx) ? (
+          <a href={`${HASHSCAN}/transaction/${g.tx}`} target="_blank" rel="noreferrer">
+            Wallet tx {g.tx.slice(0, 10)}...
+          </a>
+        ) : null}
+      </div>
+    </li>
+  );
+}
