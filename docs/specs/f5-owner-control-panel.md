@@ -10,6 +10,7 @@ One page the owner (and anyone with the link) uses to see the agent think and ac
 
 | Section | Shows | Source |
 |---|---|---|
+| Crash test (demo screen) | "With Airbag" (wallet) vs "Without Airbag" (unguarded twin): HF, collateral, debt, red LIQUIDATED badge with amounts + HashScan tx link, a Liquidate button per column (anyone) | Same multicall + pool `LiquidationCall` logs via mirror node |
 | Position | HF (big number colored by the owner's risk profile + sparkline), collateral, debt, oracle price, liquidation price | Lending pool + oracle via JSON-RPC |
 | Live decisions | Feed of triggers, proposals, verdicts, actions with reasoning, signals, link to HashScan | HCS topic via mirror node REST |
 | Guardrails | Per-token caps (max per tx, daily cap), spent today (progress bar), paused state, risk profile, max slippage. Owner only: **Pause / Unpause** and the **risk profile** editor (owner signs via MetaMask) | Guardrail Wallet |
@@ -29,6 +30,7 @@ One page the owner (and anyone with the link) uses to see the agent think and ac
 - Owner: injected wallet (MetaMask). Controls render only when the connected account == `wallet.owner()`. On send: switch to 296 (add it if unknown), `simulateContract` first (a revert shows the decoded custom error, nothing is sent), then send, show the HashScan tx link and wait for the receipt.
 - Risk profile editor: presets Conservative 1.8 / 2.0, Balanced 1.5 / 1.7, Aggressive 1.3 / 1.4 (F1 spec), or custom text inputs (any plain decimal, e.g. 1.33; no browser step validation). The text is parsed straight to 1e18 bigints and checked with the contract's rule (1.2 <= trigger < target <= 3) before `setRiskProfile`. Until edited, the form follows the onchain profile.
 - Accessibility: screen readers hear only data-state changes (live / stale / unavailable), not the per-second "Updated Ns ago" text; a rejected wallet connect shows an error.
+- Crash test card (`web/src/CrashTest.tsx`, logic in `lib.ts`, tested in `web/test/crash.test.ts`): the twin (`unguarded` in the deployment file) is read in the same multicall (no second loop). Liquidation history: mirror node `/api/v1/contracts/<pool>/results/logs` with `topic0` = `LiquidationCall`, every 15s since the deploy block; the mirror only accepts topic filters with a timestamp range of at most 7 days, so the range is split into 7-day windows (pages followed via `links.next`). Logs are decoded with checked shapes; the tx link shows only for a 32-byte hash. Liquidate: permissionless `liquidate(mWETH, mUSDC, user, max uint)` like `sim.sh liquidate`. The pool has no caller restriction (the twin's own EOA may liquidate itself); the only needs are mUSDC balance and allowance. Always simulated first: `HealthFactorNotBelowOne` renders as a green "Refused by the lending pool: HealthFactorNotBelowOne (HF 1.30 >= 1)" box, nothing sent, wallet not even asked to switch chain; a low allowance approves exactly 50% of the user's mUSDC debt (the pool's close factor), then simulates again; a low balance says how much is held vs needed. Disabled without a connected wallet ("Connect a wallet holding mUSDC to try").
 - Read-only mode without wallet, so anyone can open the link.
 - Host on a free tier (Cloudflare Pages / Vercel): `pnpm --filter web build`, serve `web/dist`.
 
@@ -39,6 +41,7 @@ One page the owner (and anyone with the link) uses to see the agent think and ac
 - [ ] Owner can change the risk profile from UI (same: `setRiskProfile` simulation passes on testnet, invalid input blocked in the form, reverts decode e.g. `InvalidRiskProfile(1, 2)`, `OwnableUnauthorizedAccount`, `ExpectedPause`; send untested)
 - [ ] Decision feed updates within 10s of an HCS message (4s poll of the mirror node; not timed against a fresh message, the testnet agent was not running)
 - [x] Every action row links to HashScan (every message links to its HCS transaction; wallet tx hashes link to the transaction)
+- [ ] Crash test card shows both positions, the twin's testnet liquidation, and refuses liquidating the Airbag wallet (testnet 2026-12-04, read-only: twin LIQUIDATED with 7,500 mUSDC covered / 4.5833 mWETH taken and the tx 0xc90f...a01a link, wallet HF 1.304; with a mock wallet as the demo liquidator, Liquidate on both columns showed "HealthFactorNotBelowOne (HF 1.30 >= 1)" / "(HF 1.04 >= 1)" from the real simulation, nothing sent. A real liquidation + approve through MetaMask is untested)
 - [x] Works at phone width (360px, no horizontal scroll)
 - [x] Hashio failure keeps the last data and shows "Stale" (simulated 502s in the browser)
 - [x] "Watchdog stale" badge (checked with a topic that has no heartbeats)
