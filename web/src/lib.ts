@@ -132,3 +132,100 @@ export const ago = (ms: number) => {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
 };
+
+// ---- Crash test card: LiquidationCall history + liquidate outcomes ----
+
+/** keccak256("LiquidationCall(address,address,address,uint256,uint256,address)") from MockLendingPool. */
+export const LIQUIDATION_TOPIC0 = "0x62c17e2a17a00d43cfce82c97a035e2fad4eabdb8d38fdd8ca59ee150ecbebb6";
+/** Mirror node rejects topic filters without a timestamp range, and the range must be within 7 days. */
+export const MIRROR_LOG_WINDOW_S = 7 * 86_400 - 60;
+
+export type Liquidation = {
+  user: string; // lowercase 0x address
+  collateralAsset: string;
+  debtAsset: string;
+  debtCovered: bigint;
+  collateralSeized: bigint;
+  liquidator: string;
+  tx: string;
+  consensus: string; // mirror "seconds.nanos"
+};
+
+const topicAddr = (t: unknown) => (typeof t === "string" && /^0x0{24}[0-9a-fA-F]{40}$/.test(t) ? `0x${t.slice(26).toLowerCase()}` : null);
+
+/** One mirror-node contract log -> LiquidationCall, or null if it is anything else / malformed. */
+export function decodeLiquidationLog(l: unknown): Liquidation | null {
+  if (!l || typeof l !== "object") return null;
+  const o = l as Record<string, unknown>;
+  const topics = o.topics;
+  if (!Array.isArray(topics) || topics.length !== 4 || String(topics[0]).toLowerCase() !== LIQUIDATION_TOPIC0) return null;
+  const [collateralAsset, debtAsset, user] = topics.slice(1).map(topicAddr);
+  const data = typeof o.data === "string" && /^0x[0-9a-fA-F]{192}$/.test(o.data) ? o.data.slice(2) : null;
+  const tx = typeof o.transaction_hash === "string" && isTxHash(o.transaction_hash) ? o.transaction_hash : null;
+  if (!collateralAsset || !debtAsset || !user || !data || !tx || !isConsensusTs(o.timestamp)) return null;
+  const liquidator = topicAddr(`0x${data.slice(128)}`);
+  if (!liquidator) return null;
+  return {
+    user,
+    collateralAsset,
+    debtAsset,
+    debtCovered: BigInt(`0x${data.slice(0, 64)}`),
+    collateralSeized: BigInt(`0x${data.slice(64, 128)}`),
+    liquidator,
+    tx,
+    consensus: o.timestamp,
+  };
+}
+
+/** [from, to] second ranges covering fromS..toS, each inside the mirror's 7-day topic-filter limit. Oldest first. */
+export function logWindows(fromS: number, toS: number, maxS = MIRROR_LOG_WINDOW_S): [number, number][] {
+  const out: [number, number][] = [];
+  for (let a = Math.floor(fromS); a <= toS; a += maxS + 1) out.push([a, Math.min(toS, a + maxS)]);
+  return out;
+}
+
+export type LiquidationSummary = { count: number; debtCovered: bigint; collateralSeized: bigint; latest?: Liquidation };
+
+/** Badge state for one position: every liquidation of `user`, totals, and the newest one (for the tx link). */
+export function liquidationsFor(all: Liquidation[], user: string): LiquidationSummary {
+  const mine = all.filter((l) => l.user === user.toLowerCase());
+  // "seconds.nanos" -> exact ns, so two liquidations in the same second still order correctly.
+  const ns = (ts: string) => BigInt(ts.split(".")[0]) * 10n ** 9n + BigInt(ts.split(".")[1].padEnd(9, "0"));
+  const latest = mine.reduce<Liquidation | undefined>((a, l) => (!a || ns(l.consensus) > ns(a.consensus) ? l : a), undefined);
+  return {
+    count: mine.length,
+    debtCovered: mine.reduce((s, l) => s + l.debtCovered, 0n),
+    collateralSeized: mine.reduce((s, l) => s + l.collateralSeized, 0n),
+    latest,
+  };
+}
+
+/** Token units -> number for display only. */
+export const units = (v: bigint, decimals: number) => Number(v) / 10 ** decimals;
+
+const MAX_UINT = 2n ** 256n - 1n;
+
+/**
+ * What a reverted `liquidate` simulation means for the person who pressed the button.
+ * "refused" = the pool said no on purpose (the Airbag demo moment), "allowance" = approve mUSDC then retry,
+ * "error" = something the user must fix. `usdcDecimals` formats token amounts.
+ */
+export function liquidateOutcome(name: string, args: readonly unknown[], usdcDecimals: number): { kind: "refused" | "allowance" | "error"; text: string } {
+  const big = (i: number) => (typeof args[i] === "bigint" ? (args[i] as bigint) : undefined);
+  if (name === "HealthFactorNotBelowOne") {
+    const hf = big(0);
+    if (hf === undefined || hf === MAX_UINT) return { kind: "refused", text: "Refused by the lending pool: HealthFactorNotBelowOne (no debt to liquidate)" };
+    const shown = (Math.floor(units(hf, 18) * 100) / 100).toFixed(2); // floor: never round 0.999 up to "1.00 >= 1"
+    return { kind: "refused", text: `Refused by the lending pool: HealthFactorNotBelowOne (HF ${shown} >= 1)` };
+  }
+  if (name === "ERC20InsufficientAllowance") return { kind: "allowance", text: "mUSDC allowance to the pool is too low." };
+  if (name === "ERC20InsufficientBalance") {
+    const has = big(1);
+    const needs = big(2);
+    const f = (v?: bigint) => (v === undefined ? "?" : fmtNum(units(v, usdcDecimals), 2));
+    return { kind: "error", text: `Not enough mUSDC: the connected account holds ${f(has)}, this liquidation needs ${f(needs)}.` };
+  }
+  if (name === "ZeroAmount") return { kind: "refused", text: "Refused by the lending pool: ZeroAmount (no mUSDC debt or no mWETH collateral left)" };
+  if (name === "UnknownReserve") return { kind: "error", text: "Refused by the lending pool: UnknownReserve (asset not listed in this pool)" };
+  return { kind: "error", text: `${name}(${args.map(String).join(", ")})` };
+}

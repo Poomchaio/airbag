@@ -24,7 +24,7 @@ export const ENS_RPC_URL: string = env.VITE_ENS_RPC_URL || "https://ethereum-sep
 export const ENS_APP = "https://sepolia.app.ens.domains";
 
 export const DEPLOY_BLOCK = BigInt(deployment.deployBlock);
-export const dep = deployment as Record<"wallet" | "pool" | "oracle" | "mWETH" | "mUSDC" | "owner" | "agent" | "watchdog", Address>;
+export const dep = deployment as Record<"wallet" | "pool" | "oracle" | "mWETH" | "mUSDC" | "owner" | "agent" | "watchdog" | "unguarded", Address>;
 
 export const hederaTestnet = defineChain({
   id: 296,
@@ -58,13 +58,26 @@ export const walletAbi = parseAbi([
   "error EnforcedPause()",
   "error ExpectedPause()",
 ]);
-const poolAbi = parseAbi([
+export const poolAbi = parseAbi([
   "function getUserAccountData(address) view returns (uint256 totalCollateralETH, uint256 totalDebtETH, uint256 availableBorrowsETH, uint256 currentLiquidationThreshold, uint256 ltv, uint256 healthFactor)",
   "function collateralOf(address user, address asset) view returns (uint256)",
   "function debtOf(address user, address asset) view returns (uint256)",
+  "function liquidate(address collateralAsset, address debtAsset, address user, uint256 debtToCover) returns (uint256 debtCovered, uint256 collateralSeized)",
+  "error UnknownReserve(address asset)",
+  "error ZeroAmount()",
+  "error HealthFactorNotBelowOne(uint256 healthFactor)",
+  // The pool pulls mUSDC with transferFrom: OpenZeppelin v5 token errors bubble up through liquidate.
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed)",
 ]);
 const oracleAbi = parseAbi(["function getPrice(address) view returns (uint256)"]);
-export const erc20Abi = parseAbi(["function decimals() view returns (uint8)", "function symbol() view returns (string)"]);
+export const erc20Abi = parseAbi([
+  "function decimals() view returns (uint8)",
+  "function symbol() view returns (string)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)",
+  "error ERC20InvalidSpender(address spender)",
+]);
 
 export type Cap = { symbol: string; maxPerTx: number; dailyCap: number; spent: number };
 export type Snapshot = {
@@ -82,6 +95,16 @@ export type Snapshot = {
   wethPrice: number;
   liqPrice: number | null;
   caps: Cap[];
+  /** Unguarded twin (same seed, no Airbag): same crash, nobody defends it. */
+  twin: PositionNumbers;
+  decimals: { weth: number; usdc: number };
+};
+export type PositionNumbers = {
+  hf: number; // Infinity = no debt
+  collateralUsd: number;
+  debtUsd: number;
+  collateral: { weth: number; usdc: number };
+  debt: { weth: number; usdc: number };
 };
 
 /** One multicall (one HTTP request). Throws if any read fails, so the caller keeps the last good snapshot. */
@@ -110,13 +133,25 @@ export async function readSnapshot(): Promise<Snapshot> {
       { ...O, functionName: "getPrice", args: [dep.mUSDC] },
       { address: dep.mWETH, abi: erc20Abi, functionName: "decimals" },
       { address: dep.mUSDC, abi: erc20Abi, functionName: "decimals" },
+      { ...P, functionName: "getUserAccountData", args: [dep.unguarded] },
+      { ...P, functionName: "collateralOf", args: [dep.unguarded, dep.mWETH] },
+      { ...P, functionName: "collateralOf", args: [dep.unguarded, dep.mUSDC] },
+      { ...P, functionName: "debtOf", args: [dep.unguarded, dep.mWETH] },
+      { ...P, functionName: "debtOf", args: [dep.unguarded, dep.mUSDC] },
     ],
   });
-  const [owner, paused, trig, targ, slip, polW, polU, spentW, spentU, acct, cW, cU, dW, dU, pW, pU, decW, decU] = r;
+  const [owner, paused, trig, targ, slip, polW, polU, spentW, spentU, acct, cW, cU, dW, dU, pW, pU, decW, decU, tAcct, tcW, tcU, tdW, tdU] = r;
   const n = (v: bigint, d: number) => Number(formatUnits(v, d));
-  const [collUsd8, debtUsd8, , ltBps] = acct;
-  const collateral = { weth: n(cW, decW), usdc: n(cU, decU) };
-  const debt = { weth: n(dW, decW), usdc: n(dU, decU) };
+  const position = (a: typeof acct, colW: bigint, colU: bigint, debW: bigint, debU: bigint): PositionNumbers => ({
+    hf: a[1] === 0n ? Infinity : n(a[5], 18),
+    collateralUsd: n(a[0], 8),
+    debtUsd: n(a[1], 8),
+    collateral: { weth: n(colW, decW), usdc: n(colU, decU) },
+    debt: { weth: n(debW, decW), usdc: n(debU, decU) },
+  });
+  const own = position(acct, cW, cU, dW, dU);
+  const { collateral, debt } = own;
+  const ltBps = acct[3];
   const usdcPrice = n(pU, 8);
   return {
     owner,
@@ -124,18 +159,16 @@ export async function readSnapshot(): Promise<Snapshot> {
     trigger: n(trig, 18),
     target: n(targ, 18),
     slippageBps: Number(slip),
-    hf: debtUsd8 === 0n ? Infinity : n(acct[5], 18),
-    collateralUsd: n(collUsd8, 8),
-    debtUsd: n(debtUsd8, 8),
+    ...own,
     ltBps: Number(ltBps),
-    collateral,
-    debt,
     wethPrice: n(pW, 8),
     liqPrice: liquidationPrice({ cV: collateral.weth, cS: collateral.usdc, dV: debt.weth, dS: debt.usdc, pS: usdcPrice, lt: Number(ltBps) / 10_000 }),
     caps: [
       { symbol: "mUSDC", maxPerTx: n(polU[0], decU), dailyCap: n(polU[1], decU), spent: n(spentU, decU) },
       { symbol: "mWETH", maxPerTx: n(polW[0], decW), dailyCap: n(polW[1], decW), spent: n(spentW, decW) },
     ],
+    twin: position(tAcct, tcW, tcU, tdW, tdU),
+    decimals: { weth: decW, usdc: decU },
   };
 }
 
@@ -146,6 +179,14 @@ export const tokenSymbol = (addr: string | undefined) => {
   if (a === dep.mUSDC.toLowerCase()) return "mUSDC";
   return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
 };
+
+/** Decoded custom error of a revert (name + args), if the error carries one. */
+export function revertOf(e: unknown): { name: string; args: readonly unknown[] } | undefined {
+  if (!(e instanceof BaseError)) return undefined;
+  const rev = e.walk((x) => x instanceof ContractFunctionRevertedError);
+  const name = rev instanceof ContractFunctionRevertedError ? rev.data?.errorName : undefined;
+  return name ? { name, args: (rev as ContractFunctionRevertedError).data?.args ?? [] } : undefined;
+}
 
 /** Short, user-facing error text; decodes custom errors from the ABI. Never contains the RPC URL. */
 export function errorText(e: unknown): string {

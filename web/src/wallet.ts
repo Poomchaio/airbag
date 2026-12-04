@@ -1,7 +1,8 @@
-// Injected wallet (MetaMask) on Hedera testnet. Only used for the owner's pause / unpause / risk profile.
+// Injected wallet (MetaMask) on Hedera testnet. Owner: pause / unpause / risk profile. Anyone: the crash-test liquidate.
 import { useCallback, useEffect, useState } from "react";
-import { createWalletClient, custom, getAddress, numberToHex, type Address, type EIP1193Provider, type Hash } from "viem";
-import { dep, errorText, hederaTestnet, publicClient, walletAbi } from "./chain.ts";
+import { createWalletClient, custom, getAddress, maxUint256, numberToHex, type Address, type EIP1193Provider, type Hash } from "viem";
+import { dep, erc20Abi, errorText, hederaTestnet, poolAbi, publicClient, revertOf, walletAbi } from "./chain.ts";
+import { liquidateOutcome } from "./lib.ts";
 
 declare global {
   interface Window {
@@ -94,5 +95,62 @@ export async function sendOwnerTx(account: Address, call: OwnerCall, label: stri
     onState({ status: r.status === "success" ? "confirmed" : "reverted", label, hash });
   } catch (e) {
     onState({ status: "error", label, error: errorText(e), hash });
+  }
+}
+
+export type LiquidateState = TxState | { status: "refused"; label: string; text: string };
+
+const CLOSE_FACTOR_BPS = 5000n; // MockLendingPool.CLOSE_FACTOR_BPS: one call covers at most 50% of the debt
+
+/**
+ * Permissionless pool.liquidate(mWETH, mUSDC, user, max) from any connected account, like `sim.sh liquidate`.
+ * Always simulates first: a pool refusal (HF >= 1) is shown decoded and nothing is sent, and the wallet is not even
+ * asked to switch chains. Only when the simulation fails on the mUSDC allowance does it approve exactly the most one
+ * call can pull (50% of the user's mUSDC debt), then simulates again before sending.
+ */
+export async function sendLiquidate(account: Address, user: Address, label: string, onState: (s: LiquidateState) => void) {
+  const eth = window.ethereum;
+  if (!eth) return;
+  let hash: Hash | undefined;
+  let usdcDecimals = 6; // display only (error amounts); replaced by the token's own decimals() below
+  const simulate = () =>
+    publicClient.simulateContract({ account, address: dep.pool, abi: poolAbi, functionName: "liquidate", args: [dep.mWETH, dep.mUSDC, user, maxUint256] });
+  const fail = (e: unknown) => {
+    const rev = revertOf(e);
+    const out = rev ? liquidateOutcome(rev.name, rev.args, usdcDecimals) : undefined;
+    if (out?.kind === "refused") onState({ status: "refused", label, text: out.text });
+    else onState({ status: "error", label, error: out?.text ?? errorText(e), hash });
+  };
+  onState({ status: "pending", label: `${label}: simulating` });
+  try {
+    usdcDecimals = await publicClient.readContract({ address: dep.mUSDC, abi: erc20Abi, functionName: "decimals" });
+    let sim: Awaited<ReturnType<typeof simulate>>;
+    try {
+      sim = await simulate();
+    } catch (e) {
+      const rev = revertOf(e);
+      if (rev?.name !== "ERC20InsufficientAllowance") return fail(e);
+      const debt = await publicClient.readContract({ address: dep.pool, abi: poolAbi, functionName: "debtOf", args: [user, dep.mUSDC] });
+      const need = (debt * CLOSE_FACTOR_BPS) / 10_000n;
+      onState({ status: "pending", label: "Approve mUSDC for the pool" });
+      await ensureChain(eth);
+      const wc = createWalletClient({ account, chain: hederaTestnet, transport: custom(eth) });
+      const { request } = await publicClient.simulateContract({ account, address: dep.mUSDC, abi: erc20Abi, functionName: "approve", args: [dep.pool, need] });
+      hash = await wc.writeContract(request);
+      onState({ status: "sent", label: "Approve mUSDC", hash });
+      const r = await publicClient.waitForTransactionReceipt({ hash, timeout: 90_000 });
+      if (r.status !== "success") return onState({ status: "reverted", label: "Approve mUSDC", hash });
+      hash = undefined;
+      sim = await simulate();
+    }
+    onState({ status: "pending", label });
+    await ensureChain(eth);
+    const wc = createWalletClient({ account, chain: hederaTestnet, transport: custom(eth) });
+    hash = await wc.writeContract(sim.request);
+    onState({ status: "sent", label, hash });
+    const r = await publicClient.waitForTransactionReceipt({ hash, timeout: 90_000 });
+    onState({ status: r.status === "success" ? "confirmed" : "reverted", label, hash });
+  } catch (e) {
+    fail(e);
   }
 }

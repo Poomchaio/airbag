@@ -1,9 +1,10 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import { AGENT_TOPIC, HASHSCAN, WATCHDOG_TOPIC, dep, hederaTestnet } from "./chain.ts";
 import { Alerts, Toasts, isAlert } from "./Alerts.tsx";
+import { CrashTest } from "./CrashTest.tsx";
 import { Feed } from "./Feed.tsx";
 import { Guardrails } from "./Guardrails.tsx";
-import { useDeployTime, useNow, usePosition, useTopic } from "./hooks.ts";
+import { useDeployTime, useLiquidations, useNow, usePosition, useTopic } from "./hooks.ts";
 import { ago, consensusMs } from "./lib.ts";
 import { Position, Skeleton } from "./Position.tsx";
 import { useInjectedWallet } from "./wallet.ts";
@@ -22,6 +23,7 @@ export function App() {
   const watchdog = useTopic(WATCHDOG_TOPIC);
   const wallet = useInjectedWallet();
   const deployedAt = useDeployTime();
+  const liquidations = useLiquidations(deployedAt);
   const [connectError, setConnectError] = useState<string>();
 
   // Alerts about a previous wallet deployment are history, not something to act on.
@@ -118,6 +120,15 @@ export function App() {
             <span className="muted">Wallet on chain {wallet.chainId}; it will be asked to switch to 296 on send.</span>
           ) : null}
         </p>
+        <CrashTest
+          snap={pos.snap}
+          liquidations={liquidations}
+          wallet={wallet}
+          onTx={() => {
+            pos.refresh();
+            liquidations.refresh();
+          }}
+        />
         <div className="grid">
           <div className="col">
             <Position snap={pos.snap} history={pos.history} />

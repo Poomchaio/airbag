@@ -674,3 +674,71 @@ footer {
 .s-warn .id-reason {
   color: var(--watch);
 }
+
+/* Crash test: with vs without Airbag */
+.crash {
+  margin-bottom: 1rem;
+}
+.crash-cols {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  margin: 0.75rem 0 0.5rem;
+}
+.crash-col {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+  min-width: 0;
+}
+.crash-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+.crash-head h3 {
+  margin: 0;
+}
+.crash-hf {
+  font-size: 2.25rem;
+}
+.badge-liq {
+  background: var(--critical-bg);
+  color: var(--critical);
+  font-weight: 700;
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  padding: 0.15rem 0.55rem;
+  border-radius: 4px;
+}
+.liq-detail {
+  margin: 0;
+  padding: 0.5rem;
+  border-left: 3px solid var(--risk);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.crash-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.refused {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--ok);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  color: var(--ok);
+  overflow-wrap: anywhere;
+}
+.refused .small {
+  color: var(--text);
+}
