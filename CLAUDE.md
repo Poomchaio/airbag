@@ -8,11 +8,12 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 - Read the matching spec before building a feature. If code and spec disagree, update the spec in the same step.
 - Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 panel, F6 D1 + D3, Uniswap oracle cross-check.
 
-## Layout (`contracts/`, `agent/` built; `web/` planned)
+## Layout (`contracts/`, `agent/`, `watchdog/` built; `web/` planned)
 | Dir | Stack | Agent | Contents |
 |---|---|---|---|
 | `contracts/` | Solidity + Foundry | web-dev | GuardrailWallet, MockOracle, MockLendingPool (Aave v2 subset), MockSwap, MockToken |
-| `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher (`src/index.ts`), Rescue Planner (`src/planner.ts`, prompt in `prompts/`), Safety Checker (`src/safety.ts`), HCS log (`src/hcs.ts`). Watchdog (separate process) is Day 3 |
+| `agent/` | TypeScript, Node, `@hashgraph/sdk` | ai-engineer | Market Watcher (`src/index.ts`), Rescue Planner (`src/planner.ts`, prompt in `prompts/`), Safety Checker (`src/safety.ts`), HCS log (`src/hcs.ts`) |
+| `watchdog/` | TypeScript, Node, viem (imports agent `config` / `hcs` / `safety`) | ai-engineer | F4 Watchdog: separate process, pause-only key. Rules `src/rules.ts`, loop `src/index.ts` |
 | `web/` | Vite + React + viem | web-dev | Owner Control Panel (F5), read-only without wallet |
 | `docs/` | Markdown | - | Plans, specs, prompts. Must stay in the repo |
 
@@ -54,6 +55,10 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
     ```
     `EVM_PRIVATE_KEY` overrides the EVM signer only, so the real agent key never signs local txs; startup refuses a signer that is not `wallet.agent()`.
   - Testnet one-shot (verified, HCS only, no wallet tx): `cd agent && RPC_URL=https://testnet.hashio.io/api PLAN_ONCE=1 node --env-file-if-exists=.env src/index.ts`.
+- Watchdog (verified on anvil): `pnpm --filter watchdog test` / `typecheck`; run `pnpm watchdog` (= `cd watchdog && node --env-file-if-exists=.env src/index.ts`).
+  - Env: `watchdog/.env` only (`WATCHDOG_PRIVATE_KEY`, `WATCHDOG_ACCOUNT_ID`, optional `WATCHDOG_TOPIC_ID` for its own HCS log, `HCS_TOPIC_ID` to read the agent topic); names and knobs in `watchdog/.env.example`. Never the agent key. Startup refuses a signer that is not `wallet.watchdog()`.
+  - Source: `SOURCE=hcs` (mirror node, default off anvil) or `file` (tails `agent/data/hcs-local.jsonl`, default on anvil). Own log: `watchdog/data/watchdog-local.jsonl` (+ HCS when `WATCHDOG_TOPIC_ID` is set).
+  - D3 on anvil (verified): with the D1 exports, `pnpm seed && pnpm news:inject`, then `cd agent && NEWS_FILE=data/news.txt EVM_PRIVATE_KEY=<anvil key 1> TICK_SECONDS=5 node --env-file-if-exists=.env src/index.ts`, then `cd watchdog && EVM_PRIVATE_KEY=<anvil key 2, public> node --env-file-if-exists=.env src/index.ts`, then `pnpm price:crash 30`. Wallet paused ~3s after the injection-tagged proposal. `pnpm news:clear` afterwards (seed unpauses).
 - Web: `pnpm --filter web dev` / `build` / `lint` (not scaffolded yet)
 
 ## Hard event rules
@@ -81,6 +86,7 @@ Toolchain present: forge 0.3.0, pnpm 10.28.2, node 22.21.1, jq. First clone: `gi
 - Use EVM addresses for contract calls, not `0.0.x` IDs.
 - HF math: HF 1.6 * (1 - 30%) = 1.12, not < 1. A 40% crash (default `price:crash`) is needed to make the unguarded twin liquidatable.
 - Agent daily caps roll over at UTC midnight (`block.timestamp / 1 days`); `seed` calls owner-only `resetSpent` so demos can be re-taken the same day.
+- The watchdog pauses on > 5 wallet actions in 10 min; D1 makes ~7 in 6.5 min, so run D1 without the watchdog (or raise `MAX_ACTIONS_PER_10MIN`).
 - Wallet `Paused(address)` / `Unpaused(address)` events come from OpenZeppelin `Pausable`. `ActionExecuted.kind` is `bytes32("REPAY" | "SUPPLY" | "DELEVERAGE")`; REPAY's amount is what the pool actually took. DELEVERAGE also emits `Deleveraged(collateralAsset, collateralAmount, debtAsset, received, repaid)`.
 - Groq free limit drops after Dec 14 2026 - fine for the event, not after.
 - Oracle cross-check compares percent moves since a baseline taken at agent start (mock oracle $3000 vs real Uniswap ~$1500). Start the agent after `seed`, before the crash; a restart mid-crash re-baselines and hides the divergence. In every crash demo the mock oracle diverges from Uniswap, so `oracle_divergence` is flagged and deleverage is refused.

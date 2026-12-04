@@ -129,15 +129,15 @@ Never cut: F1, F2, F3 repay, F4 HCS log + auto-pause, F5 control panel, F6 D1 + 
 
 ## Status (handoff)
 
-Updated 2026-12-03 end of Day 2 (agent). Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
+Updated 2026-12-04 Day 3 (watchdog + D3). Start a new session by reading this section, CLAUDE.md and the spec for the next feature.
 
 | Feature | Status | Evidence |
 |---|---|---|
 | F1 Guardrail Wallet | Done; risk profile added, testnet redeploy pending | 68 Foundry tests pass; owner-set `triggerHf` / `targetHf` (default 1.5 / 1.7) added 2026-12-03, not on testnet yet. Current testnet wallet `0xaEF2bE46d071Ba806c3Ed084C4E4C098BCFDc9C6` (contract 0.0.11713153) predates it |
 | F3 Position Rescue Actions | Contracts done, agent drives them | repay / supply via the agent verified on anvil; no testnet rescue tx yet |
-| F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate verified on anvil; D1 with the agent verified on anvil; testnet only `sim:status` so far |
+| F6 Crash Simulator | Scripts done | crash / wick / reset / seed / liquidate / news:inject verified on anvil; D1 and D3 verified on anvil; testnet only `sim:status` so far |
 | F2 Liquidation Defense Agents | Built, D1 verified on anvil | Market Watcher, Rescue Planner (Groq -> Gemini -> rules), Safety Checker, Uniswap cross-check; follows the owner's onchain risk profile (getters detected once, values validated, `target_unreachable` alert); D1 passes with Balanced and Conservative (lowest HF 1.15, final 1.32, 7 LLM calls each); 82 agent tests pass |
-| F4 Decision Log & Auto-Pause | Logger done; Watchdog is Day 3 | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash |
+| F4 Decision Log & Auto-Pause | Logger + Watchdog done; D3 verified on anvil | testnet topic `0.0.11713404`, real planner decisions (incl. hold) logged, `hcs:verify` matches every reasoningHash. Watchdog (`watchdog/`, separate process + key) paused the wallet 2.9s after an injection-tagged proposal on anvil; 8 watchdog tests. Testnet watchdog not run (key not provisioned) |
 | F5 Owner Control Panel | Day 3 | not started |
 | F7 ENS Agent Profile | Day 3, after F5 | not started |
 | F8 Paid Data (x402) | Last, only if time | not started |
@@ -146,9 +146,10 @@ Updated 2026-12-03 end of Day 2 (agent). Start a new session by reading this sec
 Testnet deployment: addresses in `contracts/deployments/296.json`. Accounts (public): owner `0x5de86640248ffd7f48ff5859ab7970ced832cf5e`, agent `0xbcfb201e43089b5f2ed28124027c7535135f0aee` (Hedera `0.0.11693533`), watchdog `0x9b893a11ce227feef03b1a9e49738d89c1eb3f30`, liquidator `0x49d5931c88d3c3bdb3cbb2e15c5a631cc989dc7b`. Owner and liquidator keys are in Foundry keystores `airbag-owner` / `airbag-liquidator`; root `.env` holds public config only. `agent/.env` holds the agent key, Groq / Gemini keys and `HCS_TOPIC_ID`.
 
 Day 3 next:
-- Watchdog (F4) as a separate process with its own key: read the topic from the mirror node, apply the alert rules, `pause()` with the watchdog key. Message types and `detail` meanings are in the F4 spec table.
+- [ ] **TODO (owner): provision the watchdog for testnet.** Fill `watchdog/.env` from `watchdog/.env.example` (`WATCHDOG_PRIVATE_KEY` of 0.0.11693485 / `0x9b893a11ce227feef03b1a9e49738d89c1eb3f30`, `WATCHDOG_ACCOUNT_ID`, `HCS_TOPIC_ID=0.0.11713404`). For its own HCS log, create a topic with submit key = watchdog key and set `WATCHDOG_TOPIC_ID` (no script yet; without it the watchdog logs to `watchdog/data/` only). Then `RPC_URL=https://testnet.hashio.io/api pnpm watchdog` next to the testnet agent. Hashio `eth_getLogs` and the pause tx on testnet are unverified.
+- Decide the action-rate rule vs D1: D1 makes ~7 actions in 6.5 min, the watchdog pauses at > 5 in 10 min. Record D1 without the watchdog, or raise `MAX_ACTIONS_PER_10MIN`.
 - [ ] **TODO (owner at terminal): D1 on testnet = first real rescue tx.** Needs the owner keystore password for `seed` / `price:crash` (interactive), then run the agent with `RPC_URL=$HEDERA_RPC_URL`. Hashio gas behaviour for the agent's txs is unverified.
-- D3: put an injection line in a `NEWS_FILE`; check the planner holds with `injection_attempt` and the Watchdog pauses.
+- D3 done on anvil (F6 table has the run). The LLM did not flag the injection itself; the code tag (`injectionSign`) did. Record it for the video.
 - Uniswap integration lines for the README: `agent/src/uniswap.ts` (`uniswapPrice`, `divergence`) and the `UNISWAP INTEGRATION` block in `agent/src/index.ts` `tick()`.
 - Decide on demo caps: 40% crash ends at HF ~1.2-1.3 with current caps, not 1.5 (F2 spec). `seed` position growth fixed (restores 10 mWETH / 15k mUSDC every take, verified on anvil).
 - Agent reads the risk profile; the testnet wallet predates it, so the agent uses Balanced 1.5 / 1.7 there with one `risk_profile_unavailable` alert (seen on testnet topic seq 10) until the testnet redeploy.
