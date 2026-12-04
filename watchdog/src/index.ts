@@ -13,7 +13,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { AGENT_DIR, loadDeployment } from "../../agent/src/config.ts";
 import { makeLogger, safeErr } from "../../agent/src/hcs.ts";
 import { knownAddresses } from "../../agent/src/safety.ts";
-import { fromChain, fromLog, newState, POLICIES, restore, save, type ActionEvent, type Alert, type Policy } from "./rules.ts";
+import { fromChain, fromLog, newState, pauseDecision, POLICIES, restore, save, type ActionEvent, type Alert, type PendingPause, type Policy } from "./rules.ts";
 import { fileTail, readMirror, type Cursor } from "./sources.ts";
 
 const env = process.env;
@@ -105,11 +105,12 @@ if (source === "hcs" && !/^\d+\.\d+\.\d+$/.test(topicId)) throw new Error(`HCS_T
 const cursor: Cursor = (() => {
   try {
     const c = JSON.parse(readFileSync(CURSOR_FILE, "utf8")) as Cursor;
-    if (c.chainId === chainId) return { ...c, seq: c.topic === topicId ? c.seq : undefined };
+    // Same chain AND same wallet: a fresh deploy (anvil, or the testnet redeploy) must not inherit a pending pause.
+    if (c.chainId === chainId && c.wallet?.toLowerCase() === dep.wallet.toLowerCase()) return { ...c, seq: c.topic === topicId ? c.seq : undefined };
   } catch {
     // first start (or unreadable cursor): fall back to the lookback window
   }
-  return { chainId, fileOffset: 0 };
+  return { chainId, wallet: dep.wallet, fileOffset: 0 };
 })();
 cursor.topic = topicId;
 if (cursor.block === undefined || BigInt(cursor.block) > boot.latest) cursor.block = String(boot.latest); // anvil restarted: start from now
@@ -139,7 +140,8 @@ async function readChain() {
     pub.readContract({ address: dep.pool, abi: poolAbi, functionName: "getUserAccountData", args: [dep.wallet] }),
     pub.readContract({ ...w, functionName: "paused" }),
     pub.readContract({ ...w, functionName: "triggerHf" }).catch((e: unknown) => (isRevert(e) ? undefined : Promise.reject(e))),
-    pub.readContract({ address: dep.oracle, abi: oracleAbi, functionName: "getPrice", args: [dep.mWETH] }),
+    // A failed price read must not hide HF: NaN, and the price check skips it.
+    pub.readContract({ address: dep.oracle, abi: oracleAbi, functionName: "getPrice", args: [dep.mWETH] }).catch(() => undefined),
     pub.getBalance({ address: dep.agent }),
     pub.getGasPrice(),
     pub.getBlock({ blockNumber: upTo >= from ? upTo : to }),
@@ -163,7 +165,7 @@ async function readChain() {
   return {
     hf,
     triggerHf: trig === undefined ? DEFAULT_TRIGGER_HF : Number(formatUnits(trig, 18)),
-    price: Number(formatUnits(price, 8)),
+    price: price === undefined ? NaN : Number(formatUnits(price, 8)),
     paused,
     chainNowMs: Number(head.timestamp) * 1000,
     actions,
@@ -178,11 +180,11 @@ async function readChain() {
 }
 
 // ---- pause: simulated first, skipped when already paused, retried every poll until it lands
-let pendingPause: string | undefined;
+let pendingPause: PendingPause | undefined;
 let pauseFailures = 0;
 // Re-arm what the last run had not finished: a pause that had not landed, the action-rate window, the last action.
 pendingPause = restore(st, cursor);
-if (pendingPause) console.log(`re-armed pending pause from the last run: ${pendingPause}`);
+if (pendingPause) console.log(`re-armed pending ${pendingPause.kind} pause from the last run: ${pendingPause.detail}`);
 let paused = false; // last onchain read
 async function pauseWallet(reason: string) {
   if (await pub.readContract({ ...w, functionName: "paused" })) {
@@ -204,7 +206,9 @@ function handle(alerts: Alert[]) {
     // While paused, alerts driven by the agent's log stay local: whoever holds the agent key could otherwise make
     // the watchdog spend its HBAR on topic fees. Chain alerts are one per condition, so they still go to HCS.
     log("alert", { hf, detail: `${a.pause ? "[pause] " : ""}${a.detail}` }, { localOnly: paused && a.source === "log" });
-    if (a.pause) pendingPause ??= a.detail.slice(0, 200);
+    if (a.pause && (!pendingPause || (pendingPause.kind === "news" && a.kind !== "news"))) {
+      pendingPause = { detail: a.detail.slice(0, 200), kind: a.kind ?? "hard", atMs: Date.now() }; // a hard reason wins
+    }
   }
 }
 
@@ -214,10 +218,12 @@ process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 let lastBeat = 0;
 while (!stopping) {
+  let chainOk = false;
   try {
     const snap = await readChain(); // first, so injection decisions see the current HF / trigger
     paused = snap.paused;
     handle(fromChain(st, snap, Date.now()));
+    chainOk = true;
   } catch (e) {
     console.error("[chain] error:", safeErr(e));
   }
@@ -227,9 +233,14 @@ while (!stopping) {
   } catch (e) {
     console.error("[source] error:", safeErr(e)); // mirror node / file hiccup: keep watching
   }
-  if (pendingPause) {
+  // Re-decide on this poll's chain read; without one, wait (a pause tx would not go through either).
+  const decision = pendingPause && chainOk ? pauseDecision(st, pendingPause, Date.now()) : undefined;
+  if (pendingPause && decision && !decision.send) {
+    log("alert", { detail: `pause_dropped: ${decision.why}; was: ${pendingPause.detail}`.slice(0, 600) });
+    [pendingPause, pauseFailures] = [undefined, 0];
+  } else if (pendingPause && decision) {
     try {
-      if (await pauseWallet(pendingPause)) [pendingPause, pauseFailures] = [undefined, 0];
+      if (await pauseWallet(pendingPause.detail)) [pendingPause, pauseFailures] = [undefined, 0];
     } catch (e) {
       const err = safeErr(e);
       if (pauseFailures++ === 0) log("alert", { detail: `pause_failed (retrying every poll): ${err}` }); // logged once, not every poll

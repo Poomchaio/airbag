@@ -9,6 +9,7 @@ import type { Saved } from "./rules.ts";
  */
 export type Cursor = {
   chainId: number;
+  wallet?: string; // the cursor and saved state belong to this wallet only
   topic?: string;
   seq?: number;
   fileIno?: number;

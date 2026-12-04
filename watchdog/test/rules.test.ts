@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { knownAddresses } from "../../agent/src/safety.ts";
-import { fromChain, fromLog, newState, rescueInProgress, restore, save, type ActionEvent, type ChainSnap, type Policy } from "../src/rules.ts";
+import { fromChain, fromLog, newState, pauseDecision, rescueInProgress, restore, save, type ActionEvent, type ChainSnap, type Policy } from "../src/rules.ts";
 
 const WETH = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 const USDC = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512";
@@ -214,14 +214,68 @@ test("pause_if_healthy: an old action from a restart catch-up (block time 20 min
   assert.equal(fromLog(s, quarantined(), T0 + 1000)[0].pause, true);
 });
 
-test("restart: a pause that had not landed and the action-rate window survive save -> JSON -> restore", () => {
+const roundTrip = (o: object) => JSON.parse(JSON.stringify({ chainId: 31337, wallet: "0xw", fileOffset: 10, ...o }));
+const HARD = { detail: "wallet_blocked: repay 500: reverted onchain", kind: "hard" as const, atMs: T0 };
+const NEWS = { detail: "injection_news: agent quarantined a news line", kind: "news" as const, atMs: T0 };
+
+test("restart: pending pause, action-rate window, HF history and active chain conditions survive save -> JSON -> restore", () => {
   const s = st();
   for (let i = 0; i < 5; i++) fromChain(s, snap({ hf: 1.7, actions: acts(1, T0 + i * 60_000, 1.7), chainNowMs: T0 + i * 60_000 }), T0 + i * 60_000);
-  const disk = JSON.parse(JSON.stringify({ chainId: 31337, fileOffset: 10, ...save(s, "wallet_blocked: repay 500: reverted onchain") }));
   const r = st();
-  assert.equal(restore(r, disk), "wallet_blocked: repay 500: reverted onchain", "pending pause re-armed");
+  assert.deepEqual(restore(r, roundTrip(save(s, HARD))), HARD, "pending pause re-armed");
   assert.equal(r.rescueActionMs, T0 + 240_000);
+  assert.equal(r.hfHistory.length, 5);
   const [a] = fromChain(r, snap({ hf: 1.7, actions: acts(1, T0 + 300_000, 1.7), chainNowMs: T0 + 300_000 }), T0 + 300_000);
   assert.equal(a.pause, true, "6th action after the restart completes the burst");
-  assert.equal(restore(st(), { pendingPause: 42, actionTimes: "x" } as never), undefined, "garbage on disk is ignored");
+  // The rate condition is active: a second restart (e.g. after the owner unpaused) must not fire it again.
+  const r2 = st();
+  restore(r2, roundTrip(save(r, undefined)));
+  assert.deepEqual(fromChain(r2, snap({ hf: 1.7, chainNowMs: T0 + 310_000 }), T0 + 310_000), [], "no re-fire after restart");
+  assert.equal(restore(st(), { pendingPause: "old string format", actionTimes: "x", hfHistory: [{ ms: "x" }], chainFired: [1, "log:x"] } as never), undefined, "garbage ignored");
+});
+
+test("restart: HF history survives, so a crash under way is still seen right after a restart; no-debt HF (Infinity) round-trips", () => {
+  const s = st();
+  fromChain(s, snap({ hf: 2.0 }), T0);
+  fromChain(s, snap({ hf: Infinity }), T0 + 1000);
+  const r = st();
+  restore(r, roundTrip(save(s, undefined)));
+  fromChain(r, snap({ hf: 1.79 }), T0 + 60_000);
+  assert.match(rescueInProgress(r, T0 + 60_000)!, /HF 1.790 down > 10%/);
+});
+
+test("pending news pause is re-decided before each attempt: dropped when a rescue started since, or when stale; hard pause always sends", () => {
+  // Restored news pause, but the position is now below the trigger (crash started while the pause tx kept failing).
+  const r = st();
+  const p = restore(r, roundTrip(save(st(), NEWS)))!;
+  fromChain(r, snap({ hf: 1.3 }), T0 + 60_000);
+  const d = pauseDecision(r, p, T0 + 60_000);
+  assert.equal(d.send, false);
+  assert.match((d as { why: string }).why, /HF 1.300 < trigger 1.5: rescue in progress/);
+  assert.deepEqual(pauseDecision(r, HARD, T0 + 60_000), { send: true }, "hard pause ignores the rescue check");
+  // Healthy and quiet: sends; after 10 min the news pause expires whatever the state.
+  const h = st();
+  fromChain(h, snap({ hf: 1.8 }), T0 + 1000);
+  assert.deepEqual(pauseDecision(h, NEWS, T0 + 1000), { send: true });
+  assert.match((pauseDecision(h, NEWS, T0 + 601_000) as { why: string }).why, /older than 10 min/);
+  const always = st("pause");
+  fromChain(always, snap({ hf: 1.3 }), T0 + 1000);
+  assert.deepEqual(pauseDecision(always, NEWS, T0 + 1000), { send: true }, "policy pause: no rescue re-check");
+});
+
+test("a failed oracle price read (NaN) skips only the price check; HF checks still run", () => {
+  const s = st();
+  fromChain(s, snap({ hf: 1.9, price: 3000 }), T0);
+  fromChain(s, snap({ hf: 1.88, price: NaN }), T0 + 3000);
+  assert.equal(rescueInProgress(s, T0 + 3000), null);
+  fromChain(s, snap({ hf: 1.88, price: 2900 }), T0 + 6000);
+  assert.match(rescueInProgress(s, T0 + 6000)!, /oracle price 2900 down > 3% from 15 min high 3000/, "NaN does not poison the max");
+  fromChain(s, snap({ hf: 1.68, price: NaN }), T0 + 9000);
+  assert.match(rescueInProgress(s, T0 + 9000)!, /HF 1.680 down > 10%/);
+});
+
+test("news injection alerts carry kind news; blocked / unknown asset / rate are hard", () => {
+  assert.equal(fromLog(at(1.8), quarantined(), T0)[0].kind, "news");
+  assert.equal(fromLog(at(1.8), msg("blocked", { detail: "x" }), T0)[0].kind, undefined);
+  assert.equal(fromLog(at(1.8), proposal({ action: "repay", asset: ATTACKER, amount: "1" }), T0)[0].kind, undefined);
 });

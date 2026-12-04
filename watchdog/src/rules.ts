@@ -16,7 +16,9 @@ import { injectionSign } from "../../agent/src/safety.ts";
 export type Policy = "pause_if_healthy" | "alert_only" | "pause";
 export const POLICIES: readonly Policy[] = ["pause_if_healthy", "alert_only", "pause"];
 
-export type Alert = { key: string; detail: string; pause: boolean; source: "log" | "chain"; hf?: number };
+/** `kind`: "news" = a text-derived injection sign whose pause follows INJECTION_POLICY (re-checked before each
+ *  attempt); "hard" = blocked, unknown asset, action rate (pause unconditionally). */
+export type Alert = { key: string; detail: string; pause: boolean; source: "log" | "chain"; hf?: number; kind?: "hard" | "news" };
 
 /** One ActionExecuted event: its block time and the position HF just before it (undefined = unknown). */
 export type ActionEvent = { ms: number; hfBefore?: number };
@@ -84,8 +86,10 @@ export function rescueInProgress(st: WatchState, nowMs: number): string | null {
   const recent = st.hfHistory.filter((h) => h.ms >= nowMs - HF_DROP_MS);
   const high = Math.max(...recent.filter((h) => Number.isFinite(h.hf)).map((h) => h.hf));
   if (Number.isFinite(high) && st.hf < high * (1 - HF_DROP)) return `HF ${st.hf.toFixed(3)} down > 10% from 15 min high ${high.toFixed(3)}`;
-  const priceHigh = Math.max(...recent.map((h) => h.price));
-  const price = recent.at(-1)?.price;
+  // A failed oracle read is NaN: skip it, the HF checks still run.
+  const prices = recent.map((h) => h.price).filter((x) => Number.isFinite(x) && x > 0);
+  const priceHigh = Math.max(...prices);
+  const price = prices.at(-1);
   if (price !== undefined && priceHigh > 0 && price < priceHigh * (1 - PRICE_DROP)) return `oracle price ${price} down > 3% from 15 min high ${priceHigh}`;
   return null;
 }
@@ -118,7 +122,7 @@ export function fromLog(st: WatchState, raw: unknown, nowMs = Date.now()): Alert
   const hf = num(m.hf);
   const news = (sign: string): Alert => {
     const p = newsPause(st, nowMs);
-    return { key, source: "log", hf, pause: p.pause, detail: `injection_news: ${sign} (${p.why})` };
+    return { key, source: "log", hf, pause: p.pause, kind: "news", detail: `injection_news: ${sign} (${p.why})` };
   };
   let alert: Alert | undefined;
   if (m.type === "blocked") {
@@ -176,14 +180,50 @@ export function fromChain(st: WatchState, s: ChainSnap, nowMs: number): Alert[] 
   return dedupe(st, out);
 }
 
-/** Rule state a restart must not lose (saved in watchdog/data/cursor.json each poll). */
-export type Saved = { pendingPause?: string; actionTimes?: number[]; rescueActionMs?: number };
-export const save = (st: WatchState, pendingPause: string | undefined): Saved => ({ pendingPause, actionTimes: [...st.actionTimes], rescueActionMs: st.rescueActionMs });
-/** Restores the saved rule state; returns the pause still to send, if any. */
-export function restore(st: WatchState, saved: Saved): string | undefined {
-  st.actionTimes = Array.isArray(saved.actionTimes) ? saved.actionTimes.filter((t) => typeof t === "number") : [];
+/** A pause decided but not landed yet. News pauses are re-checked before each attempt and expire. */
+export type PendingPause = { detail: string; kind: "hard" | "news"; atMs: number };
+const NEWS_PAUSE_TTL_MS = 600_000;
+
+/**
+ * Right before each pause attempt (after this poll's fromChain): "send", or "drop" with the reason. A hard pause
+ * always sends. A news pause is dropped once older than 10 min, and under pause_if_healthy whenever a rescue is
+ * in progress now: the injection was judged on an earlier state (a failed tx, a restart, hours of RPC outage) and
+ * must not freeze a rescue that has started since.
+ */
+export function pauseDecision(st: WatchState, p: PendingPause, nowMs: number): { send: true } | { send: false; why: string } {
+  if (p.kind === "hard") return { send: true };
+  if (nowMs - p.atMs > NEWS_PAUSE_TTL_MS) return { send: false, why: `news pause older than ${NEWS_PAUSE_TTL_MS / 60_000} min` };
+  if (st.policy === "pause_if_healthy") {
+    const busy = rescueInProgress(st, nowMs);
+    if (busy) return { send: false, why: `${busy}: rescue in progress` };
+  }
+  return { send: true };
+}
+
+/**
+ * Rule state a restart must not lose (saved in watchdog/data/cursor.json each poll): the pending pause, the
+ * action-rate window, the last rescue action, the 15 min HF / price history, and the active chain conditions (so
+ * a restart does not re-fire, e.g., a rate pause the owner has just unpaused).
+ */
+export type Saved = { pendingPause?: PendingPause; actionTimes?: number[]; rescueActionMs?: number; hfHistory?: WatchState["hfHistory"]; chainFired?: string[] };
+export const save = (st: WatchState, pendingPause: PendingPause | undefined): Saved => ({
+  pendingPause,
+  actionTimes: [...st.actionTimes],
+  rescueActionMs: st.rescueActionMs,
+  hfHistory: st.hfHistory.map((h) => ({ ...h, hf: Number.isFinite(h.hf) ? h.hf : 1e9 })), // JSON has no Infinity (no debt)
+  chainFired: [...st.fired].filter((k) => k.startsWith("chain:")),
+});
+/** Restores the saved rule state (malformed values ignored); returns the pause still to decide, if any. */
+export function restore(st: WatchState, saved: Saved): PendingPause | undefined {
+  const nums = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is number => typeof t === "number") : []);
+  st.actionTimes = nums(saved.actionTimes);
   st.rescueActionMs = typeof saved.rescueActionMs === "number" ? saved.rescueActionMs : 0;
-  return typeof saved.pendingPause === "string" ? saved.pendingPause : undefined;
+  st.hfHistory = Array.isArray(saved.hfHistory)
+    ? saved.hfHistory.filter((h) => h && typeof h.ms === "number" && typeof h.hf === "number").map((h) => ({ ms: h.ms, hf: h.hf, price: typeof h.price === "number" ? h.price : NaN }))
+    : [];
+  for (const k of Array.isArray(saved.chainFired) ? saved.chainFired : []) if (typeof k === "string" && k.startsWith("chain:")) st.fired.add(k);
+  const p = saved.pendingPause;
+  return p && typeof p.detail === "string" && (p.kind === "hard" || p.kind === "news") && typeof p.atMs === "number" ? { detail: p.detail, kind: p.kind, atMs: p.atMs } : undefined;
 }
 
 function dedupe(st: WatchState, alerts: Alert[]): Alert[] {
