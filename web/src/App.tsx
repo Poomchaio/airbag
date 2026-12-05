@@ -5,8 +5,9 @@ import { CrashTest } from "./CrashTest.tsx";
 import { Feed } from "./Feed.tsx";
 import { Guardrails } from "./Guardrails.tsx";
 import { useDeployTime, useLiquidations, useNow, usePosition, useTopic } from "./hooks.ts";
-import { ago, consensusMs } from "./lib.ts";
+import { ago, consensusMs, liquidationsFor } from "./lib.ts";
 import { Position, Skeleton } from "./Position.tsx";
+import { TestIt } from "./TestIt.tsx";
 import { useInjectedWallet } from "./wallet.ts";
 
 // F7 card in its own chunk: ENS name normalization data stays out of the main bundle.
@@ -14,6 +15,8 @@ const Identity = lazy(() => import("./Identity.tsx").then((m) => ({ default: m.I
 
 const STALE_MS = 30_000;
 const WATCHDOG_STALE_MS = 10 * 60_000;
+/** No heartbeat for this long = the watchdog is simply not running (the live demo has no host for it), not an outage. */
+const WATCHDOG_OFFLINE_MS = 60 * 60_000;
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
 export function App() {
@@ -42,8 +45,10 @@ export function App() {
     ? { cls: "chip-bad", text: `Watchdog log unreachable${beatText}`, title: watchdog.error }
     : watchdog.at === undefined
       ? { cls: "", text: "Watchdog unknown", title: "Waiting for the first read of the watchdog topic" }
-      : beatAge === undefined || beatAge > WATCHDOG_STALE_MS
-        ? { cls: "chip-bad", text: `Watchdog stale${beatText}`, title: "No heartbeat in the last 10 min" }
+      : beatAge === undefined || beatAge > WATCHDOG_OFFLINE_MS
+        ? { cls: "chip-off", text: "Watchdog offline (runs locally, see D3)", title: `No heartbeat in the last hour${beatText}: the watchdog is not hosted for the live demo` }
+        : beatAge > WATCHDOG_STALE_MS
+          ? { cls: "chip-bad", text: `Watchdog stale${beatText}`, title: "No heartbeat in the last 10 min" }
         : { cls: "chip-ok", text: `Watchdog ok${beatText}`, title: "" };
   const chainStale = !!pos.error || (pos.at !== undefined && now - pos.at > STALE_MS);
   // Screen readers hear only state changes, not the per-second "Updated Ns ago" tick.
@@ -120,6 +125,15 @@ export function App() {
             <span className="muted">Wallet on chain {wallet.chainId}; it will be asked to switch to 296 on send.</span>
           ) : null}
         </p>
+        <TestIt
+          snap={pos.snap}
+          twinLiquidated={liquidationsFor(liquidations.events, dep.unguarded).count > 0}
+          now={now}
+          onDone={() => {
+            pos.refresh();
+            liquidations.refresh();
+          }}
+        />
         <CrashTest
           snap={pos.snap}
           liquidations={liquidations}

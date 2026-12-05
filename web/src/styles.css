@@ -742,3 +742,81 @@ footer {
 .refused .small {
   color: var(--text);
 }
+
+/* Test it here (public demo) */
+.demo {
+  margin-bottom: 1rem;
+}
+.steps {
+  list-style: none;
+  counter-reset: step;
+  padding: 0;
+  margin: 0.75rem 0 0;
+  display: grid;
+  gap: 0.75rem;
+}
+.step {
+  counter-increment: step;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem 0.75rem 0.75rem 2.75rem;
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.step::before {
+  content: counter(step);
+  position: absolute;
+  left: 0.75rem;
+  top: 0.75rem;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 700;
+  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.step h3 {
+  margin: 0;
+  line-height: 1.5rem;
+}
+.demo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+}
+.gate-reasons {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.tx-list {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+  overflow-wrap: anywhere;
+}
+.agent-view {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.75rem;
+  min-width: 0;
+}
+/* Break between words only: "oracle_divergence" must not split mid-word. */
+.agent-view .stats dd {
+  overflow-wrap: break-word;
+}
+@media (max-width: 480px) {
+  .agent-view .stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.chip-off {
+  color: var(--muted);
+}

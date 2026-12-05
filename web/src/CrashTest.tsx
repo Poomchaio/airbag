@@ -100,13 +100,13 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
           {short(user)}
         </a>
       </p>
-      <div className={`hf lvl-${level}`}>
+      <div className={`hf lvl-${sum.count > 0 ? "none" : level}`}>
         <span className="label">Health factor</span>
         <span className="hf-value crash-hf" aria-describedby={`${hId}-lvl`}>
           {Number.isFinite(pos.hf) ? fmtHf(pos.hf) : "∞"}
         </span>
         <span id={`${hId}-lvl`} className="pill">
-          {pos.hf < 1 ? "Liquidatable" : LEVEL_LABEL[level]}
+          {sum.count > 0 ? "Liquidated" : pos.hf < 1 ? "Liquidatable" : LEVEL_LABEL[level]}
         </span>
       </div>
       <dl className="stats">
@@ -141,7 +141,7 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
       ) : null}
       {sum.previous > 0 ? (
         <p className="muted small">
-          Previous take: liquidated{sum.previous > 1 ? ` ${sum.previous} times` : ""}, then rebuilt by seed.
+          Earlier takes only (before the last reset): liquidated {sum.previous === 1 ? "once" : `${sum.previous} times`}, then rebuilt.
         </p>
       ) : null}
       <div className="crash-action">
