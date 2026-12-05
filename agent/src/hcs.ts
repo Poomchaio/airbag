@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Client, PrivateKey, TopicMessageSubmitTransaction } from "@hashgraph/sdk";
+import { AccountId, Client, PrivateKey, TopicMessageSubmitTransaction } from "@hashgraph/sdk";
 import { BaseError, ContractFunctionRevertedError } from "viem";
 import { DATA_DIR } from "./config.ts";
 
@@ -71,42 +71,103 @@ export const safeErr = (e: unknown) => {
 };
 
 /** `localOnly`: stdout + local file, never submitted to HCS (e.g. to bound topic fees). */
-export type Logger = ((type: LogType, fields?: LogFields, opts?: { localOnly?: boolean }) => void) & { flush: () => Promise<void> };
+export type Logger = ((type: LogType, fields?: LogFields, opts?: { localOnly?: boolean }) => void) & {
+  /**
+   * Waits until every queued message is submitted (never cut short), then for the outstanding receipts (at most
+   * `ms` when given), then closes the client. `seqs` (one-shot only) = confirmed sequence numbers; `pending` = not
+   * confirmed in time.
+   */
+  flush: (ms?: number) => Promise<{ seqs: { type: LogType; seq: number }[]; pending: number }>;
+};
+
+/** Submits one message; resolves once a node accepted it, with a function that waits for its sequence number. */
+export type Submit = (text: string) => Promise<() => Promise<number>>;
+
+/** HCS submitter on testnet. `pin`: send every message to one node (random, re-picked once if it fails). */
+function hederaSubmit(o: { topicId: string; accountId: string; key: string; pin: boolean }): { submit: Submit; close: () => void } {
+  const client = Client.forTestnet().setOperator(o.accountId, PrivateKey.fromStringECDSA(o.key));
+  const nodes = [...new Set(Object.values(client.network).map(String))];
+  const pick = () => [AccountId.fromString(nodes[Math.floor(Math.random() * nodes.length)])];
+  let node = o.pin ? pick() : undefined;
+  const send = async (text: string) => {
+    const tx = new TopicMessageSubmitTransaction().setTopicId(o.topicId).setMessage(text);
+    return (node ? tx.setNodeAccountIds(node) : tx).execute(client);
+  };
+  return {
+    submit: async (text) => {
+      let resp;
+      try {
+        resp = await send(text);
+      } catch (e) {
+        if (!node) throw e;
+        node = pick(); // pinned node failed: one retry on another node, later messages follow it (order kept)
+        resp = await send(text);
+      }
+      return async () => Number((await resp.getReceipt(client)).topicSequenceNumber);
+    },
+    close: () => client.close(),
+  };
+}
 
 /**
- * Every message goes to stdout and `file` (local mirror, default data/hcs-local.jsonl); with sink "hcs" it is also submitted to the topic.
- * Submissions run in a serial queue so the watcher loop never waits on consensus, and order is kept.
- * A failed submit is reported and never crashes the loop.
+ * Every message goes to stdout and `file` (local mirror, default data/hcs-local.jsonl); with sink "hcs" it is also
+ * submitted to the topic, in a serial queue so the caller never waits on consensus. A failed submit is reported and
+ * never crashes the caller.
+ * Loop (default): each message waits for its receipt before the next is submitted, so topic order = log order.
+ * `oneShot` (one request, tight time budget): messages go to one pinned node in order (a node orders its own
+ * submissions, so topic order still = log order) and receipts are awaited in parallel; sequence numbers are collected.
  */
-export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?: string; accountId?: string; key?: string; file?: string }): Logger {
-  let client: Client | undefined;
+export function makeLogger(opts: { agent: string; sink: "hcs" | "file"; topicId?: string; accountId?: string; key?: string; file?: string; oneShot?: boolean; submit?: Submit }): Logger {
+  let hedera: { submit: Submit; close: () => void } | undefined;
   if (opts.sink === "hcs") {
-    if (!opts.topicId || !opts.accountId || !opts.key) throw new Error("HCS sink needs a topic id, a Hedera account id and its key");
-    client = Client.forTestnet().setOperator(opts.accountId, PrivateKey.fromStringECDSA(opts.key));
+    if (opts.submit) hedera = { submit: opts.submit, close: () => {} };
+    else {
+      if (!opts.topicId || !opts.accountId || !opts.key) throw new Error("HCS sink needs a topic id, a Hedera account id and its key");
+      hedera = hederaSubmit({ topicId: opts.topicId, accountId: opts.accountId, key: opts.key, pin: !!opts.oneShot });
+    }
   }
   const file = opts.file ?? `${DATA_DIR}/hcs-local.jsonl`;
   mkdirSync(dirname(file), { recursive: true });
   let queue = Promise.resolve();
+  const receipts = new Set<Promise<void>>(); // one-shot: outstanding only, settled ones are removed
+  const seqs: { type: LogType; seq: number }[] = []; // one-shot only (bounded by one request)
+  let open = 0; // queued or submitted, receipt not yet in
 
   const log = (type: LogType, fields: LogFields = {}, o: { localOnly?: boolean } = {}) => {
     const text = encodeMsg({ v: 1, type, agent: opts.agent, ts: new Date().toISOString(), ...fields });
     console.log(`[${type}] ${text}`);
     appendFileSync(file, text + "\n");
-    if (!client || o.localOnly) return;
+    if (!hedera || o.localOnly) return;
+    open++;
+    const fail = (e: unknown) => console.error(`[hcs] submit failed for ${type}:`, (e as Error).message);
+    const done = (seq: number) => {
+      if (opts.oneShot) seqs.push({ type, seq });
+      console.log(`[hcs] ${type} -> topic ${opts.topicId} seq ${seq}`);
+    };
     queue = queue.then(async () => {
+      let receipt: () => Promise<number>;
       try {
-        const resp = await new TopicMessageSubmitTransaction().setTopicId(opts.topicId!).setMessage(text).execute(client!);
-        const receipt = await resp.getReceipt(client!);
-        console.log(`[hcs] ${type} -> topic ${opts.topicId} seq ${receipt.topicSequenceNumber}`);
+        receipt = await hedera!.submit(text);
       } catch (e) {
-        console.error(`[hcs] submit failed for ${type}:`, (e as Error).message);
+        open--;
+        return fail(e);
       }
+      const r = receipt().then(done, fail).finally(() => open--);
+      if (!opts.oneShot) return r; // loop: next submit only after this one is confirmed
+      const p: Promise<void> = r.finally(() => receipts.delete(p));
+      receipts.add(p);
     });
   };
   return Object.assign(log, {
-    flush: async () => {
-      await queue;
-      client?.close();
+    flush: async (ms?: number) => {
+      await queue; // every queued message is submitted, never cut short by the timeout
+      let timer: NodeJS.Timeout | undefined;
+      const all = Promise.all([...receipts]);
+      await (ms === undefined ? all : Promise.race([all, new Promise((r) => (timer = setTimeout(r, ms)))]));
+      clearTimeout(timer);
+      const pending = open;
+      hedera?.close();
+      return { seqs: [...seqs].sort((a, b) => a.seq - b.seq), pending };
     },
   });
 }

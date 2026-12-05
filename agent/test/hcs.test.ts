@@ -70,3 +70,42 @@ test("reasoningHash is sha256 of the exact stored bytes, incl. unicode and untru
   assert.deepEqual(JSON.parse(bytes.toString("utf8")), record);
   assert.notEqual(storeReasoning({ ...record, raw: record.raw + " " }, dir), hash);
 });
+
+test("flush(ms) submits everything queued even when submits are slow; only receipts are cut by the timeout", async () => {
+  const { makeLogger } = await import("../src/hcs.ts");
+  const submitted: string[] = [];
+  let seq = 0;
+  const submit = async (text: string) => {
+    await new Promise((r) => setTimeout(r, 30)); // slow node accept
+    submitted.push(JSON.parse(text).type);
+    const n = ++seq;
+    return () => new Promise<number>((r) => setTimeout(() => r(n), n === 3 ? 500 : 5)); // last receipt is late
+  };
+  const file = `${mkdtempSync(`${tmpdir()}/airbag-log-`)}/log.jsonl`;
+  const log = makeLogger({ agent: "0.0.1", sink: "hcs", file, oneShot: true, submit });
+  log("trigger");
+  log("proposal");
+  log("action");
+  log("alert", { detail: "local" }, { localOnly: true });
+  const r = await log.flush(10); // far shorter than the 3 x 30ms of submits
+  assert.deepEqual(submitted, ["trigger", "proposal", "action"]);
+  assert.deepEqual(r.seqs.map((x) => x.type), ["trigger", "proposal"]);
+  assert.equal(r.pending, 1); // the action's receipt was not in yet
+  assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 4);
+});
+
+test("loop mode: next submit waits for the previous receipt (topic order = log order)", async () => {
+  const { makeLogger } = await import("../src/hcs.ts");
+  const events: string[] = [];
+  const submit = async (text: string) => {
+    const t = JSON.parse(text).type;
+    events.push(`submit ${t}`);
+    return () => new Promise<number>((r) => setTimeout(() => (events.push(`receipt ${t}`), r(1)), 10));
+  };
+  const log = makeLogger({ agent: "0.0.1", sink: "hcs", file: `${mkdtempSync(`${tmpdir()}/airbag-log-`)}/log.jsonl`, submit });
+  log("proposal");
+  log("verdict");
+  const r = await log.flush();
+  assert.deepEqual(events, ["submit proposal", "receipt proposal", "submit verdict", "receipt verdict"]);
+  assert.deepEqual(r.seqs, []); // collected in one-shot mode only
+});
