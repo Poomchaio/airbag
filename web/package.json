@@ -4,9 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:api": "node --env-file-if-exists=.env.server scripts/dev-api.ts",
     "build": "tsc --noEmit && vite build",
+    "build:vercel": "pnpm build && node scripts/build-vercel.ts",
     "preview": "vite preview",
-    "lint": "eslint . && tsc --noEmit",
+    "lint": "eslint . && tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
@@ -16,6 +18,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",

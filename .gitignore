@@ -26,3 +26,6 @@ agent/data/
 
 # watchdog runtime data (local alert/pause mirror)
 watchdog/data/
+
+# vercel link + Build Output API (web/scripts/build-vercel.ts)
+.vercel/
