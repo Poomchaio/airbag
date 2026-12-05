@@ -6,6 +6,8 @@ Airbag is an AI agent that defends a lending position from liquidation on Hedera
 
 Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Hedera, Uniswap, ENS.
 
+**Live panel:** https://airbag-two.vercel.app ([test it yourself](#test-it-yourself))
+
 ## The problem
 
 - **Liquidations happen while you sleep.** A 40% crash takes a health factor (HF) of 1.6 to 0.96. Nobody watches HF 24/7, and liquidation penalties are paid in minutes ([docs/pains.md](docs/pains.md) P1, P2).
@@ -26,7 +28,7 @@ Built for ETHGlobal Agentic Markets, "Start from Scratch" track. Partners: Heder
 ```mermaid
 flowchart TB
   subgraph Agent["Agent process (agent/)"]
-    W[Market Watcher<br/>index.ts] --> P[Rescue Planner<br/>planner.ts: Groq -> Gemini -> rules]
+    W[Market Watcher<br/>tick.ts] --> P[Rescue Planner<br/>planner.ts: Groq -> Gemini -> rules]
     P --> S[Safety Checker<br/>safety.ts: rules in code]
   end
   U[(Uniswap v3 WETH/USDC<br/>Ethereum mainnet slot0)] -->|oracle cross-check| W
@@ -53,7 +55,7 @@ flowchart TB
 |---|---|---|
 | Guardrail Wallet (F1) | [contracts/src/GuardrailWallet.sol](contracts/src/GuardrailWallet.sol) | Holds the position. Agent can only call typed actions ([`repay` L113](contracts/src/GuardrailWallet.sol#L113), [`supplyCollateral` L124](contracts/src/GuardrailWallet.sol#L124), [`deleverage` L137](contracts/src/GuardrailWallet.sol#L137)); per-tx and per-day caps per token; no agent action may lower HF; deleverage `minOut` must clear an oracle floor. Owner sets the risk profile ([`setRiskProfile` L209](contracts/src/GuardrailWallet.sol#L209), trigger / target HF, default 1.5 / 1.7). Owner or watchdog can [`pause`](contracts/src/GuardrailWallet.sol#L267); only the owner can unpause or withdraw. |
 | Mocks (F6) | [contracts/src/mocks/](contracts/src/mocks/) | `MockLendingPool` (Aave v2 subset, 80% liquidation threshold, 10% penalty), `MockOracle` (scripted crash), `MockSwap`, `MockToken` (mWETH, mUSDC). |
-| Market Watcher (F2) | [agent/src/index.ts](agent/src/index.ts) | Ticks every 15s: reads the wallet and pool, the Uniswap price and the news file, computes triggers (HF below the owner trigger, HF drop > 10% in 15 min, price spike, oracle divergence). |
+| Market Watcher (F2) | [agent/src/tick.ts](agent/src/tick.ts), loop [agent/src/index.ts](agent/src/index.ts) | Ticks every 15s: reads the wallet and pool, the Uniswap price and the news file, computes triggers (HF below the owner trigger, HF drop > 10% in 15 min, price spike, oracle divergence). |
 | Rescue Planner (F2) | [agent/src/planner.ts](agent/src/planner.ts), prompt [agent/prompts/rescue-planner.md](agent/prompts/rescue-planner.md) | Calls the LLM (Groq `openai/gpt-oss-120b`, then Gemini `gemini-3.5-flash-lite`, then deterministic rules). Output is a strict JSON proposal (zod); malformed JSON becomes `hold`. |
 | Safety Checker (F2) | [agent/src/safety.ts](agent/src/safety.ts) | Validates every proposal in code: emergency floor (HF < 1.1 acts toward HF 1.3 without the LLM), max 1 action per 60s, non-emergency actions may use only 50% of the remaining daily cap, no deleverage under oracle divergence or without a fresh Uniswap read. Screens news lines for injection before the LLM sees them. |
 | Decision log (F4) | [agent/src/hcs.ts](agent/src/hcs.ts) | One HCS message per decision / action / alert, < 1024 bytes. Full reasoning is stored off-chain under `agent/data/reasoning/<sha256>.json`; the message carries that `reasoningHash`. `pnpm --filter agent hcs:verify` checks every hash. |
@@ -71,16 +73,16 @@ Hedera has no Uniswap deployment, so the agent reads a real Uniswap v3 pool on E
 - [agent/src/uniswap.ts#L16-L21](agent/src/uniswap.ts#L16-L21): `priceFromSqrt`, `sqrtPriceX96` to a decimal-adjusted price.
 - [agent/src/uniswap.ts#L23-L45](agent/src/uniswap.ts#L23-L45): `uniswapPrice`, reads `token0` / `token1` / `decimals` once, then `slot0` every tick, with a hard timeout.
 - [agent/src/uniswap.ts#L47-L53](agent/src/uniswap.ts#L47-L53): `divergence`, flags a gap > 3 percentage points.
-- [agent/src/index.ts#L210-L231](agent/src/index.ts#L210-L231): `UNISWAP INTEGRATION` block in `tick()`: parallel read, `uniswap_unavailable` alert, baseline, `oracle_divergence` alert and trigger, hourly re-baseline while sources agree.
-- [agent/src/index.ts#L276](agent/src/index.ts#L276): the cross-check result goes into the planner context.
-- [agent/src/safety.ts#L228-L237](agent/src/safety.ts#L228-L237): under divergence, `swap_to_stable` (deleverage) is refused and low-confidence actions are blocked; deleverage also needs a fresh Uniswap read.
+- [agent/src/tick.ts#L237-L259](agent/src/tick.ts#L237-L259): `UNISWAP INTEGRATION` block in `tick()`: parallel read, `uniswap_unavailable` alert, baseline, `oracle_divergence` alert and trigger, hourly re-baseline while sources agree.
+- [agent/src/tick.ts#L308](agent/src/tick.ts#L308): the cross-check result goes into the planner context.
+- [agent/src/safety.ts#L236-L245](agent/src/safety.ts#L236-L245): under divergence, `swap_to_stable` (deleverage) is refused and low-confidence actions are blocked; deleverage also needs a fresh Uniswap read.
 - Config: [agent/src/config.ts#L72-L77](agent/src/config.ts#L72-L77) (`UNISWAP_RPC_URL`, `UNISWAP_POOL`, `UNISWAP_ASSET_TOKEN`, `UNISWAP_TIMEOUT_MS`, `UNISWAP_REBASE_MINUTES`). Tests: [agent/test/uniswap.test.ts](agent/test/uniswap.test.ts).
 - Developer feedback: [FEEDBACK.md](FEEDBACK.md).
 
 ### Hedera
 
 - **EVM (chain 296):** all contracts are deployed to Hedera testnet through the Hashio JSON-RPC relay ([contracts/script/Deploy.s.sol](contracts/script/Deploy.s.sol)). The agent, watchdog and panel read and write them with viem.
-- **HCS decision log:** topic [`0.0.11713404`](https://hashscan.io/testnet/topic/0.0.11713404). Written with `TopicMessageSubmitTransaction` from `@hashgraph/sdk` in [agent/src/hcs.ts#L81-L98](agent/src/hcs.ts#L81-L98). Message encoding and the size cap: [agent/src/hcs.ts#L48-L60](agent/src/hcs.ts#L48-L60).
+- **HCS decision log:** topic [`0.0.11713404`](https://hashscan.io/testnet/topic/0.0.11713404). Written with `TopicMessageSubmitTransaction` from `@hashgraph/sdk` in [agent/src/hcs.ts#L86-L111](agent/src/hcs.ts#L86-L111). Message encoding and the size cap: [agent/src/hcs.ts#L48-L60](agent/src/hcs.ts#L48-L60).
 - **Mirror node reads:** Watchdog [watchdog/src/sources.ts#L33-L46](watchdog/src/sources.ts#L33-L46) (`readMirror`, resumable cursor). Panel [web/src/hooks.ts#L68-L102](web/src/hooks.ts#L68-L102) (`useTopic`, polled every 4s).
 - **Multicall3 on 296:** the panel reads the whole wallet state in one call ([web/src/chain.ts#L35-L36](web/src/chain.ts#L35-L36)).
 
@@ -134,6 +136,36 @@ Full tables (LLM calls, rejections, log messages) and method: [docs/specs/f6-cra
 3. The Watchdog reads the alert and pauses the wallet (default `INJECTION_POLICY=pause_if_healthy`: only when the position is healthy and quiet; mid-crash it alerts and lets the rescue continue).
 
 Measured on anvil: paused 2s after the injection at HF 1.6 (Aggressive profile); injected mid-crash, alert only and the rescue continued to HF 1.30.
+
+## Test it yourself
+
+Live panel: **https://airbag-two.vercel.app** (Hedera testnet, read-only without a wallet).
+
+**1. Drive the crash yourself (no install, no wallet).** Open the panel: the **Test it here** section at the top runs the whole demo on Hedera testnet with numbered buttons. Reset the demo, crash the price (-10% per press down to -40%, or a -15% wick and recover), watch the agent's reaction after each price change (decision, verdict, HF before / after, oracle vs Uniswap divergence, HashScan tx link), liquidate the unguarded twin, then try to liquidate the Airbag wallet and see the lending pool refuse. The demo's owner / liquidator / agent keys sign on the server (a Vercel function); the agent has no always-on host there, so it runs one tick per button press. It is a shared live demo: other people may be pressing too, and each action takes about 5-60s. Notes on the live demo:
+
+- Reset matches `seed` (Seed.s.sol): it also unpauses the wallet, so anyone can undo a watchdog pause there.
+- The function writes the full reasoning files to its own `/tmp`, so `pnpm --filter agent hcs:verify` run locally lists demo ticks as missing files (their `reasoningHash` is still on HCS).
+- Do not run the testnet agent loop with the same agent key while the Vercel demo is live: both would act on the same wallet.
+
+The rest of the panel: It reads the testnet Guardrail Wallet every 8s and the HCS decision log every 4s:
+
+- Position: health factor, collateral, debt, and the owner's risk profile (trigger / target HF).
+- Guardrails: per-tx and per-day caps and what the agent has spent today. These are enforced by the contract, not the agent.
+- Decision feed: every agent decision (including `hold`) from HCS topic `0.0.11713404`, with its `reasoningHash`.
+- Crash test card: the Airbag wallet next to the unguarded twin. Pressing Liquidate on the Airbag column simulates the call and shows why the pool refuses it (the button needs a browser wallet on Hedera testnet holding mUSDC; nothing is sent while the position is above HF 1).
+
+**2. Check it onchain.** Every address in [Deployed](#deployed-hedera-testnet-chain-296) links to HashScan. The decision log is public on the [mirror node](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11713404/messages). Crashing the oracle and minting mock tokens are owner-only onchain; the Test it here buttons do it through the demo server with the owner key, so you never need it. To run everything on your own machine instead, see step 3.
+
+**3. Run the whole crash on your machine (~5 min, no keys, no LLM key needed).** Needs Foundry, Node 22.18+ and pnpm 10:
+
+```bash
+git clone <this repo> && cd airbag
+git submodule update --init --recursive && pnpm install
+pnpm demo d1     # 40% crash: agent rescues the wallet, the twin is liquidated, the wallet is not
+pnpm demo d3     # news prompt injection: watchdog pauses the wallet
+```
+
+Each scenario starts its own anvil, deploys, seeds, prints PASS / FAIL per check and cleans up. Only anvil's public test accounts sign. Without `GROQ_API_KEY` / `GEMINI_API_KEY` in `agent/.env` the planner falls back to rule logic; add a free Groq key to see the LLM decisions. For manual play, `pnpm demo up` keeps anvil + agent + watchdog running, then use `pnpm price:crash`, `pnpm price:wick`, `pnpm liquidate` (see [Quickstart](#quickstart-local-anvil)).
 
 ## Quickstart (local anvil)
 
@@ -260,7 +292,7 @@ The panel reads the Hedera testnet deployment (`contracts/deployments/296.json`)
 - Exceed per-tx or per-day caps.
 - Unpause, or become owner (`transferOwnership` to the agent or watchdog reverts; `renounceOwnership` is disabled).
 
-**Safety rules live in code, not the prompt** ([agent/src/safety.ts](agent/src/safety.ts), [agent/src/config.ts](agent/src/config.ts)): emergency floor at HF < 1.1 without the LLM, max 1 action per 60s, planner limited to 50% of remaining daily cap, malformed LLM output = `hold`, no deleverage under oracle divergence. News is untrusted: lines with injection signs are quarantined before the LLM, and the rest go in an explicit `<untrusted_content>` block ([agent/src/planner.ts#L69-L78](agent/src/planner.ts#L69-L78)).
+**Safety rules live in code, not the prompt** ([agent/src/safety.ts](agent/src/safety.ts), [agent/src/config.ts](agent/src/config.ts)): emergency floor at HF < 1.1 without the LLM, max 1 action per 60s, planner limited to 50% of remaining daily cap, malformed LLM output = `hold`, no deleverage under oracle divergence. News is untrusted: lines with injection signs are quarantined before the LLM, and the rest go in an explicit `<untrusted_content>` block ([agent/src/planner.ts#L71-L80](agent/src/planner.ts#L71-L80)).
 
 **Secrets:** no key in any committed file or command line. Root `.env` holds public config only; `.env*` files are gitignored; `.env.example` files list names only. `sim.sh` refuses to run if the root `.env` contains a private key.
 

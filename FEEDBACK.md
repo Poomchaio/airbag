@@ -9,7 +9,7 @@ The agent uses a real Uniswap v3 pool as an independent price source to cross-ch
 - Pool: Ethereum mainnet USDC/WETH 0.05% (`0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640`), read through a free public RPC.
 - Reads: `token0()`, `token1()`, each token's `decimals()` once, then `slot0()` every agent tick (15s).
 - We compare **percent moves since a baseline**, not absolute prices, because our lending pool is a testnet mock.
-- Code: [agent/src/uniswap.ts](agent/src/uniswap.ts) and the `UNISWAP INTEGRATION` block in [agent/src/index.ts#L210-L231](agent/src/index.ts#L210-L231).
+- Code: [agent/src/uniswap.ts](agent/src/uniswap.ts) and the `UNISWAP INTEGRATION` block in [agent/src/tick.ts#L237-L259](agent/src/tick.ts#L237-L259).
 
 Why mainnet: our agent runs on Hedera, which has no Uniswap deployment. A read-only call on mainnet costs nothing and gives the deepest WETH/USDC market as the reference.
 
