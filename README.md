@@ -372,4 +372,5 @@ External services (free tiers / public endpoints): Hedera Hashio JSON-RPC relay 
 | [docs/pains.md](docs/pains.md) | Pains P1-P11 with evidence, mapped to features |
 | [docs/plan.md](docs/plan.md) | Partner picks, event rules, plan, cut order, status |
 | [docs/specs/](docs/specs/) | One spec per feature (F1-F8) |
+| [docs/brand/](docs/brand/) | Logo and cover (`logo.png`, `cover.png`) |
 | [FEEDBACK.md](FEEDBACK.md) | Uniswap developer feedback |
