@@ -199,6 +199,14 @@ export function plannerDue(nowMs: number, hf: number, triggers: string[], last: 
   );
 }
 
+/**
+ * Start of the action cooldown from chain data (stateless one-shot ticks): block time of the newest wallet
+ * ActionExecuted event, or, with no event in the scanned range, the range's first block (the last action is older).
+ * Compared with the local clock: Hedera block times are consensus time, a server clock is NTP-synced; a local clock
+ * behind the chain only lengthens the cooldown. The head block is not used: it is stale on anvil (mines only on a tx).
+ */
+export const cooldownStartMs = (o: { lastEventMs?: number; rangeStartMs: number }): number => o.lastEventMs ?? o.rangeStartMs;
+
 export type Ctx = {
   divergence: boolean;
   uniswapOk: boolean; // this tick's Uniswap cross-check read succeeded
