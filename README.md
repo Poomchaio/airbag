@@ -1,5 +1,9 @@
 # Airbag
 
+<p align="center">
+  <img src="docs/brand/logo.png" alt="Airbag" width="220" />
+</p>
+
 **Sleep through the crash.**
 
 Airbag is an AI agent that defends a lending position from liquidation on Hedera testnet. It runs inside an onchain Guardrail Wallet, so even a fooled or buggy agent can only take actions that raise your health factor, within caps you set.
