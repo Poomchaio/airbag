@@ -92,6 +92,18 @@ Invalid JSON or schema fail -> treated as `hold` and logged. The schema is stric
 - Safety Checker (`agent/src/safety.ts`) before every tx: action is one of the 3 rescues; asset must be the debt token for repay and the collateral token for supply / deleverage; amount > 0 and <= min(maxPerTx, remaining daily cap, idle balance, debt) read onchain; wallet not paused; cooldown; divergence rule above; simulated HF must strictly improve; deleverage's withdraw leg must keep HF >= 1.01. Then `eth_call` simulation of the wallet call; a revert there is logged as `blocked`. Deleverage `minOut` = `wallet.minOutFloor(...)`.
 - Rule logic (fallback and `PLANNER=rules`): HF < owner `triggerHf` -> the same deterministic rescue toward owner `targetHf`; else hold.
 
+## One-shot tick (serverless, live demo)
+
+The tick lives in `agent/src/tick.ts` (`tick(deps, state)`), shared by the loop (`agent/src/index.ts`, state in memory) and `runOnce(opts)`: one stateless tick for a request handler (no always-on host on the live demo; each button press runs one tick). Importing `tick.ts` has no side effects (no chain connection, file read or loop; the planner prompt is read on first use).
+- Cooldown (max 1 action per 60s still holds): block time of the newest wallet `ActionExecuted` in the last 1000 blocks (one `eth_getLogs`, inside Hashio's range cap, ~33 min of Hedera blocks); no event = the range's first block. Compared with the local clock. Only landed actions count: a tx still in flight from a concurrent request is not seen; the wallet's onchain caps still bound it.
+- Cross-check baseline: oracle side = the seed / reset price $3000 (`SEED_ORACLE_USD`, `oracleBaselineUsd` option), Uniswap side = this tick's read (real ETH barely moves within a demo). A crash still flags `oracle_divergence` and deleverage is refused. Wrong if the oracle is moved to a new level outside seed (`ponytail:` note in code).
+- Planner memo, price history and once-per-episode alert flags start fresh: a tick below `triggerHf` runs the planner, below HF 1.1 the emergency floor. episode alerts (`uniswap_unavailable`, `oracle_divergence`, `risk_profile_*`, `target_unreachable`) would repeat on every call, so in one-shot mode they stay local (stdout + file), not on HCS; the result carries `oracleDivergence`; the LLM context shows `market: unavailable` (no history); `hf_drop` and `price>2sigma` triggers need history and never fire. No news file and no ENS write in one-shot mode.
+- Budget: `budgetMs` (default 45s). The LLM phase ends 20s before it (then rules decide), the tx receipt wait is cut to the time left (unconfirmed = `unknown`), HCS receipts get up to 10s more; messages not confirmed by then are counted in `hcsPending`.
+- Full reasoning files go to `DATA_DIR/reasoning` (set `DATA_DIR=/tmp/...` on a read-only fs); they are lost after the request, only the `reasoningHash` on HCS remains, so `hcs:verify` cannot check those entries.
+- Returns `{ hf, priceUsd, uniswapPrice, oracleDivergence, triggers, paused, decision?, tx?, reason, hcsSeqs, hcsPending, ... }`.
+- Read lag (Hashio): `latest` eth_call state can lag a receipt the relay just returned (testnet: a post-repay read showed the pre-tx HF). Every state read and the pre-send simulation pin an explicit block = relay head, never below the newest known relevant tx block (own action receipt, or `runOnce({ minBlock })` = the caller's price tx). HF after an action is re-read until it differs from the pre-tx HF (bounded, <= 5s and inside the one-shot budget), else the verdict's simulated HF is reported with `hfSource: "simulated"` and labelled in the action message. HF in results / reasons has 3 decimals. Residual: the cooldown's `eth_getLogs` can miss an action that landed a few seconds earlier (the wallet's caps still bound a double action).
+- HCS logger: the loop waits for each receipt before the next submit (topic order = log order). One-shot: all messages go to one pinned node (random, re-picked once on failure), so a node's own ordering keeps topic order, and receipts are awaited in parallel. `flush(ms)` always submits every queued message; the timeout only cuts the receipt wait (`hcsPending`), and one-shot returns the sequence numbers.
+
 ## Acceptance criteria
 
 - [x] Scenario D1 (F6): crash -> agent reaches the owner's `targetHf`, or the best the caps allow plus a `target_unreachable` alert, and no liquidation. Verified on anvil 2026-12-03 (fresh deploy, fixed-position seed, 40% crash, LLM planner):
@@ -102,6 +114,7 @@ Invalid JSON or schema fail -> treated as `hold` and logged. The schema is stric
 - [x] Every Rescue Planner decision (including hold) logged to HCS with reasoning hash (testnet topic 0.0.11713404 seq 1-6, verified with `hcs:verify`; anvil file sink verified with `hcs:verify --local`)
 - [x] Emergency floor fires with LLM disabled (`PLANNER=off` on anvil: HF 0.96 -> supply 1 mWETH -> 1.056 -> 1.152)
 - [x] Malformed LLM output never results in a transaction (`agent/test/planner.test.ts`)
+- [x] One-shot tick: crash below trigger acts (no deleverage under divergence), a second call within 60s is refused by the chain-derived cooldown (`agent/test/tick.test.ts`; `runOnce` on anvil after D1 2026-12-05: repay 500 then `cooldown`). Testnet one-shot with a tx not run yet
 
 ## Out of scope
 
