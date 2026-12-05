@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { TopicMsg } from "./hooks.ts";
+import { LOG_TYPE_LABEL, splitLogText } from "./lib.ts";
 import { Row } from "./Feed.tsx";
 
 const ALERT_TYPES = new Set(["alert", "pause", "blocked"]);
@@ -49,11 +50,19 @@ function Toast({ m, onDismiss }: { m: TopicMsg; onDismiss: () => void }) {
     const id = setTimeout(() => dismissRef.current(), TOAST_MS);
     return () => clearTimeout(id);
   }, []);
+  const type = m.msg?.type ?? "alert";
+  const raw = (m.msg?.detail ?? m.msg?.reasoning ?? "").slice(0, 220);
+  const parts = splitLogText(raw);
   return (
-    <div className={`toast t-${m.msg?.type}`}>
+    <div className={`toast t-${type}`}>
       <div>
-        <strong>{m.msg?.type}</strong> {m.msg?.action ?? ""}
-        <p className="small">{(m.msg?.detail ?? m.msg?.reasoning ?? "").slice(0, 160)}</p>
+        <strong>
+          {LOG_TYPE_LABEL[type] ?? type}
+          {parts.tag ? ` · ${parts.tag}` : ""}
+          {parts.title ? ` · ${parts.title}` : ""}
+          {m.msg?.action ? ` · ${m.msg.action}` : ""}
+        </strong>
+        {parts.body ? <p className="small">{parts.body}</p> : null}
       </div>
       <button type="button" className="btn ghost" aria-label="Dismiss alert" onClick={onDismiss}>
         ×

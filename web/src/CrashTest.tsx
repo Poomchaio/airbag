@@ -1,13 +1,14 @@
 import { useState } from "react";
 import type { Address } from "viem";
 import { HASHSCAN, dep, tokenSymbol, type PositionNumbers, type Snapshot } from "./chain.ts";
-import type { PoolEventsState } from "./hooks.ts";
-import { LEVEL_LABEL, fmtHf, fmtNum, fmtUsd, hfLevel, liquidationsFor, units } from "./lib.ts";
-import { Skeleton } from "./Position.tsx";
+import type { HfPoint, PoolEventsState } from "./hooks.ts";
+import { EMERGENCY_HF, LEVEL_LABEL, fmtHf, fmtNum, fmtUsd, hfLevel, liquidationsFor, units } from "./lib.ts";
+import { Skeleton, Sparkline } from "./Position.tsx";
 import { sendLiquidate, type LiquidateState } from "./wallet.ts";
 
 type Props = {
   snap?: Snapshot;
+  history: HfPoint[];
   liquidations: PoolEventsState;
   wallet: { available: boolean; account?: Address };
   onTx: () => void;
@@ -15,8 +16,8 @@ type Props = {
 
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
-/** Demo screen: same crash, the Airbag wallet survives, the unguarded twin gets liquidated. */
-export function CrashTest({ snap, liquidations, wallet, onTx }: Props) {
+/** Demo screen: same crash, the Airbag wallet survives, the unguarded twin gets liquidated. Airbag column also carries position detail (sparkline, oracle, liq price). */
+export function CrashTest({ snap, history, liquidations, wallet, onTx }: Props) {
   const [busy, setBusy] = useState(false);
   if (!snap)
     return (
@@ -25,16 +26,19 @@ export function CrashTest({ snap, liquidations, wallet, onTx }: Props) {
       </div>
     );
   const cols = [
-    { id: "airbag", title: "With Airbag", who: "Guardrail wallet", user: dep.wallet, pos: snap },
-    { id: "twin", title: "Without Airbag", who: "Unguarded twin", user: dep.unguarded, pos: snap.twin },
+    { id: "airbag", title: "With Airbag", who: "Guarded by the agent", user: dep.wallet, pos: snap },
+    { id: "twin", title: "Without Airbag", who: "No agent (control)", user: dep.unguarded, pos: snap.twin },
   ] as const;
   return (
     <section className="card crash" aria-labelledby="crash-h">
-      <h2 id="crash-h">Crash test: with vs without Airbag</h2>
-      <p className="muted small">Same seed position, same oracle crash. Only the Airbag wallet has an agent defending it. HF colors use the owner's risk profile for both.</p>
+      <h2 id="crash-h">Same crash, two outcomes</h2>
+      <p className="muted small">
+        Left is <strong>With Airbag</strong> (agent + Guardrail Wallet). Right is <strong>Without Airbag</strong> (identical loan, nobody defending it). Same
+        oracle. Trigger {snap.trigger.toFixed(2)}, target {snap.target.toFixed(2)}, emergency floor {EMERGENCY_HF}. Liquidation at HF 1.
+      </p>
       <div className="crash-cols">
         {cols.map((c) => (
-          <Column key={c.id} {...c} snap={snap} liquidations={liquidations} wallet={wallet} busy={busy} setBusy={setBusy} onTx={onTx} />
+          <Column key={c.id} {...c} snap={snap} history={history} liquidations={liquidations} wallet={wallet} busy={busy} setBusy={setBusy} onTx={onTx} />
         ))}
       </div>
       {liquidations.error ? (
@@ -56,6 +60,7 @@ type ColumnProps = {
   user: Address;
   pos: PositionNumbers;
   snap: Snapshot;
+  history: HfPoint[];
   liquidations: Props["liquidations"];
   wallet: Props["wallet"];
   busy: boolean;
@@ -63,7 +68,7 @@ type ColumnProps = {
   onTx: () => void;
 };
 
-function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, setBusy, onTx }: ColumnProps) {
+function Column({ id, title, who, user, pos, snap, history, liquidations, wallet, busy, setBusy, onTx }: ColumnProps) {
   const [tx, setTx] = useState<LiquidateState>({ status: "idle" });
   const level = hfLevel(pos.hf, snap.trigger, snap.target);
   const sum = liquidationsFor(liquidations.events, user);
@@ -72,6 +77,8 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
   const weth = (v: bigint) => fmtNum(units(v, snap.decimals.weth));
   const hId = `crash-${id}-h`;
   const hintId = `crash-${id}-hint`;
+  const airbag = id === "airbag";
+  const drop = airbag && snap.liqPrice ? 1 - snap.liqPrice / snap.wethPrice : null;
 
   const press = () => {
     if (!wallet.account || busy) return;
@@ -96,18 +103,21 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
       </div>
       <p className="muted small">
         {who}{" "}
-        <a href={`${HASHSCAN}/${id === "airbag" ? "contract" : "account"}/${user}`} target="_blank" rel="noreferrer">
+        <a href={`${HASHSCAN}/${airbag ? "contract" : "account"}/${user}`} target="_blank" rel="noreferrer">
           {short(user)}
         </a>
       </p>
-      <div className={`hf lvl-${sum.count > 0 ? "none" : level}`}>
-        <span className="label">Health factor</span>
-        <span className="hf-value crash-hf" aria-describedby={`${hId}-lvl`}>
-          {Number.isFinite(pos.hf) ? fmtHf(pos.hf) : "∞"}
-        </span>
-        <span id={`${hId}-lvl`} className="pill">
-          {sum.count > 0 ? "Liquidated" : pos.hf < 1 ? "Liquidatable" : LEVEL_LABEL[level]}
-        </span>
+      <div className={airbag ? "hf-row" : undefined}>
+        <div className={`hf lvl-${sum.count > 0 ? "none" : level}`}>
+          <span className="label">Health factor</span>
+          <span className="hf-value crash-hf" aria-describedby={`${hId}-lvl`}>
+            {Number.isFinite(pos.hf) ? fmtHf(pos.hf) : "∞"}
+          </span>
+          <span id={`${hId}-lvl`} className="pill">
+            {sum.count > 0 ? "Liquidated" : pos.hf < 1 ? "Liquidatable" : LEVEL_LABEL[level]}
+          </span>
+        </div>
+        {airbag ? <Sparkline points={history} trigger={snap.trigger} target={snap.target} /> : null}
       </div>
       <dl className="stats">
         <div>
@@ -128,6 +138,21 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
             </span>
           </dd>
         </div>
+        {airbag ? (
+          <>
+            <div>
+              <dt>mWETH price (oracle)</dt>
+              <dd>{fmtUsd(snap.wethPrice)}</dd>
+            </div>
+            <div>
+              <dt>Liquidation price</dt>
+              <dd>
+                {snap.liqPrice ? fmtUsd(snap.liqPrice) : "-"}
+                <span className="sub">{drop !== null ? `${(drop * 100).toFixed(1)}% below now, LT ${snap.ltBps / 100}%` : "no liquidation risk"}</span>
+              </dd>
+            </div>
+          </>
+        ) : null}
       </dl>
       {last ? (
         <p className="liq-detail small">
@@ -145,14 +170,8 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
         </p>
       ) : null}
       <div className="crash-action">
-        <button
-          type="button"
-          className="btn danger"
-          onClick={press}
-          disabled={!wallet.account || busy}
-          aria-describedby={!wallet.account ? hintId : undefined}
-        >
-          Liquidate
+        <button type="button" className="btn danger" onClick={press} disabled={!wallet.account || busy} aria-describedby={!wallet.account ? hintId : undefined}>
+          {airbag ? "Liquidate With Airbag" : "Liquidate Without Airbag"}
         </button>
         {!wallet.account ? (
           <span id={hintId} className="muted small">
@@ -160,7 +179,7 @@ function Column({ id, title, who, user, pos, snap, liquidations, wallet, busy, s
           </span>
         ) : null}
       </div>
-      <LiquidateStatus tx={tx} guarded={id === "airbag"} />
+      <LiquidateStatus tx={tx} guarded={airbag} />
     </article>
   );
 }

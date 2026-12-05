@@ -45,11 +45,10 @@ export function requestGate(h: { contentType?: string; secFetchSite?: string; or
   return undefined;
 }
 
-/** Next crash step: -10%, clamped at the floor. Null = already at or below the floor (refuse). */
+/** One-shot crash to the $1,800 floor (−40% from seed). Null = already at or below the floor (refuse). */
 export function crashTarget(price: bigint): bigint | null {
   if (price <= CRASH_FLOOR) return null;
-  const next = (price * 9n) / 10n;
-  return next < CRASH_FLOOR ? CRASH_FLOOR : next;
+  return CRASH_FLOOR;
 }
 
 export type Target = "oracle" | "wallet" | "pool" | "mWETH" | "mUSDC";
@@ -154,7 +153,7 @@ export function demoGates(p: { wethPrice: number; twinHf: number; twinLiquidated
     crash: p.wethPrice <= floor + EPS ? "Price is already at the $1,800 floor (-40%). Reset to start over." : undefined,
     wick: atSeed ? undefined : "A wick starts from $3,000. Recover or reset first.",
     recover: atSeed ? "Price is already $3,000." : undefined,
-    liquidateTwin: p.twinHf < 1 ? undefined : p.twinLiquidated ? "Twin already liquidated. Reset to run again." : "Twin HF is 1 or above: crash the price first.",
+    liquidateTwin: p.twinHf < 1 ? undefined : p.twinLiquidated ? "Without Airbag is already liquidated. Reset to run again." : "Without Airbag HF is still 1 or above: crash first.",
   };
 }
 

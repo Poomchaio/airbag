@@ -438,6 +438,26 @@ input[aria-invalid="true"] {
   padding: 0.6rem 0.75rem;
   min-width: 0;
 }
+/* New HCS rows (arrived after page load): one flash so Live decisions / Alerts are easy to spot. */
+.msg-flash {
+  animation: msg-flash 1.6s ease-out 1;
+}
+@keyframes msg-flash {
+  0% {
+    background: color-mix(in srgb, var(--accent) 28%, var(--surface));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-flash {
+    animation: none;
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  }
+}
 .msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -472,13 +492,42 @@ input[aria-invalid="true"] {
 .t-pause .badge {
   color: var(--risk);
 }
+.msg-body {
+  margin-top: 0.35rem;
+  display: grid;
+  gap: 0.15rem;
+}
+.msg-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 650;
+  text-transform: capitalize;
+  line-height: 1.3;
+}
+.msg-action {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+}
+.tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.05rem 0.35rem;
+}
 .reason,
 .detail {
+  margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  line-height: 1.4;
 }
 .detail {
   color: var(--muted);
+}
+.reason {
+  font-size: 0.9rem;
 }
 .signals {
   list-style: none;
@@ -505,17 +554,17 @@ input[aria-invalid="true"] {
   margin-top: 0.75rem;
 }
 
-/* Toasts */
+/* Toasts (top-right so they stay clear of the demo dock) */
 .toasts {
   position: fixed;
   right: 1rem;
-  bottom: 1rem;
+  top: 1rem;
   left: 1rem;
   display: grid;
   gap: 0.5rem;
   justify-items: end;
   pointer-events: none;
-  z-index: 10;
+  z-index: 50;
 }
 .toast {
   pointer-events: auto;
@@ -743,78 +792,127 @@ footer {
   color: var(--text);
 }
 
-/* Test it here (public demo) */
-.demo {
-  margin-bottom: 1rem;
-}
-.steps {
-  list-style: none;
-  counter-reset: step;
-  padding: 0;
-  margin: 0.75rem 0 0;
-  display: grid;
-  gap: 0.75rem;
-}
-.step {
-  counter-increment: step;
-  position: relative;
+/* Test it here: fixed bottom-right dock so Crash test HF stays in frame while clicking. */
+.demo-dock {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 40;
+  width: min(360px, calc(100vw - 1.5rem));
+  max-height: min(70vh, 640px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 0.75rem 0.75rem 0.75rem 2.75rem;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  padding: 0.75rem;
+}
+.demo-dock-head {
+  display: grid;
+  gap: 0.15rem;
+  margin-bottom: 0.5rem;
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 1;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border);
+}
+.demo-dock-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.demo-dock .steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
   display: grid;
   gap: 0.5rem;
+}
+.demo-dock .step {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.55rem;
+  display: grid;
+  gap: 0.35rem;
   min-width: 0;
 }
-.step::before {
-  content: counter(step);
-  position: absolute;
-  left: 0.75rem;
-  top: 0.75rem;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-weight: 700;
-  font-size: 0.85rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.step h3 {
+.demo-dock .step h3 {
   margin: 0;
-  line-height: 1.5rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.demo-dock .step > p.muted.small {
+  margin: 0;
+  line-height: 1.35;
+}
+.demo-dock .btn,
+.demo-dock .btn.danger,
+.demo-dock .btn.ghost {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.8rem;
 }
 .demo-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 0.75rem;
+  gap: 0.35rem 0.45rem;
   align-items: center;
 }
 .gate-reasons {
   margin: 0;
-  padding-left: 1.1rem;
+  padding-left: 1rem;
 }
 .nowrap {
   white-space: nowrap;
 }
 .tx-list {
-  margin: 0.25rem 0 0;
-  padding-left: 1.1rem;
+  margin: 0.15rem 0 0;
+  padding-left: 1rem;
   overflow-wrap: anywhere;
 }
 .agent-view {
   border-left: 3px solid var(--accent);
-  padding-left: 0.75rem;
+  padding-left: 0.5rem;
   min-width: 0;
 }
-/* Break between words only: "oracle_divergence" must not split mid-word. */
+.agent-view .reason {
+  font-size: 0.8rem;
+  margin: 0.15rem 0;
+}
+.agent-view .stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem 0.5rem;
+  margin: 0.25rem 0;
+}
+.agent-view .stats dt {
+  font-size: 0.7rem;
+}
 .agent-view .stats dd {
+  font-size: 0.8rem;
   overflow-wrap: break-word;
 }
-@media (max-width: 480px) {
-  .agent-view .stats {
-    grid-template-columns: minmax(0, 1fr);
+.demo-dock .refused {
+  padding: 0.4rem 0.5rem;
+  font-size: 0.8rem;
+}
+/* Leave room so the dock does not cover Crash test on narrow screens. */
+@media (max-width: 720px) {
+  .demo-dock {
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: 0.75rem;
+    width: auto;
+    max-height: 42vh;
+  }
+  main {
+    padding-bottom: 3rem;
+  }
+}
+@media (min-width: 721px) {
+  main {
+    padding-right: min(380px, 32vw);
   }
 }
 .chip-off {

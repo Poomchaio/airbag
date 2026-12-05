@@ -21,6 +21,10 @@ coverage/
 .DS_Store
 *.log
 
+# local video notes / captures (not for the public repo)
+docs/video-script.md
+docs/video/
+
 # agent runtime data (full reasoning files, local HCS mirror)
 agent/data/
 

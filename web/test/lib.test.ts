@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeMessage, hfLevel, liquidationPrice, parseProfile, presetFor } from "../src/lib.ts";
+import { decodeMessage, hfLevel, liquidationPrice, parseProfile, presetFor, splitLogText } from "../src/lib.ts";
 
 const b64 = (s: string) => Buffer.from(s).toString("base64");
 
@@ -30,6 +30,21 @@ test("parseProfile mirrors setRiskProfile on the exact wei values", () => {
   assert.ok("error" in parseProfile("-1.5", "1.7"));
   assert.equal(presetFor(1.8, 2.0), "conservative");
   assert.equal(presetFor(1.6, 2.0), "custom");
+});
+
+test("splitLogText turns code: body alerts into a title + body", () => {
+  assert.deepEqual(splitLogText("daily_cap_80: mUSDC 88% of daily cap used"), {
+    tag: undefined,
+    title: "daily cap 80",
+    body: "mUSDC 88% of daily cap used",
+  });
+  assert.deepEqual(splitLogText('[pause] injection_news: agent quarantined a news line'), {
+    tag: "pause",
+    title: "injection news",
+    body: "agent quarantined a news line",
+  });
+  assert.deepEqual(splitLogText("plain text with no code"), { body: "plain text with no code" });
+  assert.deepEqual(splitLogText(""), { body: "" });
 });
 
 test("decodeMessage keeps only typed known fields", () => {

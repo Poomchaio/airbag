@@ -19,10 +19,9 @@ const fresh = (): ResetState => ({
 });
 const fns = (s: ResetState) => planReset(s, A).map((c) => `${c.to}.${c.fn}`);
 
-test("crashTarget: -10% steps, clamped at the $1800 floor, refused at the floor", () => {
-  const steps: bigint[] = [];
-  for (let p: bigint | null = SEED_PRICE; p !== null; p = crashTarget(p)) steps.push(p);
-  assert.deepEqual(steps.map((p) => Number(p) / 1e8), [3000, 2700, 2430, 2187, 1968.3, 1800]);
+test("crashTarget: one shot to the $1800 floor, refused at the floor", () => {
+  assert.equal(crashTarget(SEED_PRICE), CRASH_FLOOR);
+  assert.equal(crashTarget(2700n * 10n ** 8n), CRASH_FLOOR);
   assert.equal(crashTarget(CRASH_FLOOR), null);
   assert.equal(crashTarget(CRASH_FLOOR - 1n), null);
 });
@@ -106,6 +105,6 @@ test("planReset labels use at most 4 decimals", () => {
 });
 
 test("demoGates: a twin liquidated in this take says reset, not crash", () => {
-  assert.equal(demoGates({ wethPrice: 1800, twinHf: 1.04, twinLiquidated: true }).liquidateTwin, "Twin already liquidated. Reset to run again.");
-  assert.equal(demoGates({ wethPrice: 2430, twinHf: 1.296 }).liquidateTwin, "Twin HF is 1 or above: crash the price first.");
+  assert.equal(demoGates({ wethPrice: 1800, twinHf: 1.04, twinLiquidated: true }).liquidateTwin, "Without Airbag is already liquidated. Reset to run again.");
+  assert.equal(demoGates({ wethPrice: 2430, twinHf: 1.296 }).liquidateTwin, "Without Airbag HF is still 1 or above: crash first.");
 });

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { HASHSCAN, tokenSymbol } from "./chain.ts";
 import type { TopicMsg } from "./hooks.ts";
-import { ago, consensusMs, fmtHf, isTxHash } from "./lib.ts";
+import { LOG_TYPE_LABEL, ago, consensusMs, fmtHf, isTxHash, splitLogText } from "./lib.ts";
 
 const PAGE = 30;
 
@@ -42,17 +42,21 @@ export function Feed({ msgs, error, now, topic, deployedAt }: { msgs: TopicMsg[]
 export function Row({ m, now, old = false }: { m: TopicMsg; now: number; old?: boolean }) {
   const g = m.msg;
   const type = g?.type ?? "raw";
+  const typeKey = /^[a-z]+$/.test(type) ? type : "raw";
   const at = consensusMs(m.consensus);
+  const detail = g?.detail ? splitLogText(g.detail) : undefined;
+  const reasoning = g?.reasoning ? splitLogText(g.reasoning) : undefined;
   return (
-    <li className={`msg t-${/^[a-z]+$/.test(type) ? type : "raw"}${old ? " old" : ""}`}>
+    <li className={`msg t-${typeKey}${old ? " old" : ""}${m.live ? " msg-flash" : ""}`}>
       <div className="msg-head">
-        <span className="badge">{type}</span>
+        <span className="badge">{LOG_TYPE_LABEL[typeKey] ?? type}</span>
         {old ? (
           <span className="tag" title="Logged before the current wallet was deployed">
             previous wallet
           </span>
         ) : null}
-        {g?.action ? <strong>{g.action}</strong> : null}
+        {detail?.tag ? <span className="tag">{detail.tag}</span> : null}
+        {g?.action ? <strong className="msg-action">{g.action}</strong> : null}
         {g?.amount && g.amount !== "0" ? (
           <span>
             {g.amount} {tokenSymbol(g.asset)}
@@ -64,8 +68,8 @@ export function Row({ m, now, old = false }: { m: TopicMsg; now: number; old?: b
           {ago(now - at)}
         </time>
       </div>
-      {g?.reasoning ? <p className="reason">{g.reasoning}</p> : null}
-      {g?.detail ? <p className="detail small">{g.detail}</p> : null}
+      {detail ? <LogBody parts={detail} kind="detail" /> : null}
+      {reasoning ? <LogBody parts={reasoning} kind="reason" /> : null}
       {!g ? <p className="detail small">{m.raw || "(undecodable message)"}</p> : null}
       {g?.signals?.length ? (
         <ul className="signals" aria-label="Signals">
@@ -85,5 +89,15 @@ export function Row({ m, now, old = false }: { m: TopicMsg; now: number; old?: b
         ) : null}
       </div>
     </li>
+  );
+}
+
+function LogBody({ parts, kind }: { parts: { title?: string; body: string }; kind: "detail" | "reason" }) {
+  if (!parts.title && !parts.body) return null;
+  return (
+    <div className={`msg-body ${kind}`}>
+      {parts.title ? <p className="msg-title">{parts.title}</p> : null}
+      {parts.body ? <p className={kind === "reason" ? "reason" : "detail small"}>{parts.body}</p> : null}
+    </div>
   );
 }

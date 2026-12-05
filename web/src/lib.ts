@@ -117,6 +117,31 @@ export function decodeMessage(b64: string): { msg: LogMsg | null; raw: string } 
 export const isTxHash = (s: string | undefined): s is string => !!s && /^0x[0-9a-fA-F]{64}$/.test(s);
 export const isTopicId = (s: string | undefined): s is string => !!s && /^0\.0\.\d+$/.test(s);
 
+/** Human labels for HCS `type` (still escaped as text when rendered). */
+export const LOG_TYPE_LABEL: Record<string, string> = {
+  alert: "Alert",
+  pause: "Paused",
+  blocked: "Blocked",
+  action: "Action",
+  proposal: "Proposal",
+  verdict: "Verdict",
+  trigger: "Trigger",
+  heartbeat: "Heartbeat",
+  raw: "Raw",
+};
+
+/**
+ * Split agent/watchdog `detail` / `reasoning` like `code: rest` or `[pause] code: rest` into a readable title + body.
+ * Unknown shapes stay as a single body string. Never interprets HTML.
+ */
+export function splitLogText(text: string): { tag?: string; title?: string; body: string } {
+  const t = text.trim();
+  if (!t) return { body: "" };
+  const m = t.match(/^(?:\[([^\]]+)\]\s+)?([a-z][a-z0-9_]{1,64}):\s+([\s\S]+)$/i);
+  if (!m) return { body: t };
+  return { tag: m[1] || undefined, title: m[2].replace(/_/g, " "), body: m[3].trim() };
+}
+
 /** Mirror consensus timestamp is "seconds.nanos"; anything else is dropped (a NaN date would throw in render). */
 export const isConsensusTs = (s: unknown): s is string => typeof s === "string" && /^\d{1,12}\.\d{1,9}$/.test(s);
 /** Mirror consensus timestamp "seconds.nanos" -> ms. */

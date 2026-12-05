@@ -60,7 +60,7 @@ flowchart TB
 | Safety Checker (F2) | [agent/src/safety.ts](agent/src/safety.ts) | Validates every proposal in code: emergency floor (HF < 1.1 acts toward HF 1.3 without the LLM), max 1 action per 60s, non-emergency actions may use only 50% of the remaining daily cap, no deleverage under oracle divergence or without a fresh Uniswap read. Screens news lines for injection before the LLM sees them. |
 | Decision log (F4) | [agent/src/hcs.ts](agent/src/hcs.ts) | One HCS message per decision / action / alert, < 1024 bytes. Full reasoning is stored off-chain under `agent/data/reasoning/<sha256>.json`; the message carries that `reasoningHash`. `pnpm --filter agent hcs:verify` checks every hash. |
 | Watchdog (F4) | [watchdog/src/](watchdog/src/) | Separate process and key that can only `pause`. Rules in [rules.ts](watchdog/src/rules.ts): unexpected actions, action rate, injection signs in the log. `INJECTION_POLICY` decides whether an injection pauses (default `pause_if_healthy`). |
-| Owner panel (F5) | [web/](web/) | Vite + React + viem. Live HF, caps, risk profile, paused state, decision feed and alerts, plus a "Crash test" card: Airbag wallet vs unguarded twin side by side, LIQUIDATED badge from pool events, permissionless Liquidate button per column (simulated first). Read-only without a wallet; owner controls appear only when the connected account is `wallet.owner()`. |
+| Owner panel (F5) | [web/](web/) | Vite + React + viem. Crash test (Airbag vs twin, with HF sparkline / oracle / liq price on Airbag), Test it here dock, caps, risk profile, paused state, decision feed and alerts. LIQUIDATED badge from pool events; Liquidate per column (simulated first). Read-only without a wallet; owner controls appear only when the connected account is `wallet.owner()`. |
 | ENS profile (F7) | [agent/src/ens.ts](agent/src/ens.ts), [web/src/Identity.tsx](web/src/Identity.tsx) | `guardian.airbag.eth` on ENSv2 Sepolia. Records point to the Hedera wallet, account and HCS topic; the agent writes `status` / `lastAction`; the panel's Identity card checks every record against Hedera and shows green / red. |
 
 ## Partner integrations
@@ -141,7 +141,7 @@ Measured on anvil: paused 2s after the injection at HF 1.6 (Aggressive profile);
 
 Live panel: **https://airbag-two.vercel.app** (Hedera testnet, read-only without a wallet).
 
-**1. Drive the crash yourself (no install, no wallet).** Open the panel: the **Test it here** section at the top runs the whole demo on Hedera testnet with numbered buttons. Reset the demo, crash the price (-10% per press down to -40%, or a -15% wick and recover), watch the agent's reaction after each price change (decision, verdict, HF before / after, oracle vs Uniswap divergence, HashScan tx link), liquidate the unguarded twin, then try to liquidate the Airbag wallet and see the lending pool refuse. The demo's owner / liquidator / agent keys sign on the server (a Vercel function); the agent has no always-on host there, so it runs one tick per button press. It is a shared live demo: other people may be pressing too, and each action takes about 5-60s. Notes on the live demo:
+**1. Drive the crash yourself (no install, no wallet).** Open the panel: **Crash test** is at the top; the **Test it here** dock (bottom-right) runs the whole demo on Hedera testnet with numbered buttons. Reset the demo, crash the price (-40% to $1,800; the agent runs one tick automatically), liquidate the unguarded twin, then try to liquidate the Airbag wallet and see the lending pool refuse. The demo's owner / liquidator / agent keys sign on the server (a Vercel function); the agent has no always-on host there, so it runs one tick per button press. It is a shared live demo: other people may be pressing too, and each action takes about 5-60s. Notes on the live demo:
 
 - Reset matches `seed` (Seed.s.sol): it also unpauses the wallet, so anyone can undo a watchdog pause there.
 - The function writes the full reasoning files to its own `/tmp`, so `pnpm --filter agent hcs:verify` run locally lists demo ticks as missing files (their `reasoningHash` is still on HCS).
@@ -149,10 +149,10 @@ Live panel: **https://airbag-two.vercel.app** (Hedera testnet, read-only without
 
 The rest of the panel: It reads the testnet Guardrail Wallet every 8s and the HCS decision log every 4s:
 
-- Position: health factor, collateral, debt, and the owner's risk profile (trigger / target HF).
-- Guardrails: per-tx and per-day caps and what the agent has spent today. These are enforced by the contract, not the agent.
+- Crash test: Airbag vs unguarded twin (HF, collateral, debt; Airbag side also has sparkline, oracle price, liq price). Liquidate on Airbag simulates and shows why the pool refuses (needs a browser wallet on Hedera testnet holding mUSDC; nothing sent while HF > 1).
+- Guardrails: per-tx and per-day caps, spent today, pause, and the owner's risk profile (trigger / target HF). Enforced by the contract, not the agent.
 - Decision feed: every agent decision (including `hold`) from HCS topic `0.0.11713404`, with its `reasoningHash`.
-- Crash test card: the Airbag wallet next to the unguarded twin. Pressing Liquidate on the Airbag column simulates the call and shows why the pool refuses it (the button needs a browser wallet on Hedera testnet holding mUSDC; nothing is sent while the position is above HF 1).
+- Identity: `guardian.airbag.eth` on Sepolia - ENS records vs live Hedera (green / red).
 
 **2. Check it onchain.** Every address in [Deployed](#deployed-hedera-testnet-chain-296) links to HashScan. The decision log is public on the [mirror node](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11713404/messages). Crashing the oracle and minting mock tokens are owner-only onchain; the Test it here buttons do it through the demo server with the owner key, so you never need it. To run everything on your own machine instead, see step 3.
 
@@ -272,7 +272,7 @@ The panel reads the Hedera testnet deployment (`contracts/deployments/296.json`)
 - Sim scripts on testnet: `RPC_URL=$HEDERA_RPC_URL pnpm sim:status` (and the other sim commands).
 - One planner decision, logged to HCS, no wallet tx: `cd agent && RPC_URL=https://testnet.hashio.io/api PLAN_ONCE=1 node --env-file-if-exists=.env src/index.ts`.
 - Audit the log: `pnpm --filter agent hcs:verify` (mirror node) checks every `reasoningHash` against the stored reasoning.
-- ENS (Sepolia): `cd agent && HCS_TOPIC_ID=0.0.11713404 DRY_RUN=1 node scripts/ens-setup.ts` to preview; drop `DRY_RUN` to send as the owner.
+- ENS (Sepolia): `guardian.airbag.eth` is registered. Re-run `cd agent && HCS_TOPIC_ID=0.0.11713404 node scripts/ens-setup.ts` to refresh policy records after a cap change (`DRY_RUN=1` to preview).
 
 ## Security model
 
@@ -358,7 +358,8 @@ External services (free tiers / public endpoints): Hedera Hashio JSON-RPC relay 
 - **Caps bound the rescue.** With the deploy caps (2000 mUSDC / 3 mWETH per day) a 40% crash ends around HF 1.3 whatever the owner's target (the agent alerts `target_unreachable`).
 - **Watchdog residual risk.** A news injection pauses only a healthy, quiet position. An injection right before the first price move can still pause the wallet and freeze the coming rescue (the owner unpauses, or sets `INJECTION_POLICY=alert_only`). The action-rate rule counts only actions taken while HF >= trigger.
 - **LLM free tier.** Groq's free limit drops after Dec 14 2026. Gemini and the rule planner remain as fallbacks.
-- **Not yet done on live networks:** a rescue tx on Hedera testnet (D1 verified on anvil; testnet so far: deploy, reads, HCS log), the watchdog on testnet, the panel's owner txs from a browser wallet, and the live Sepolia ENS registration (verified on an anvil fork of Sepolia).
+- **Not yet done on live networks:** a continuous agent rescue loop on Hedera testnet (D1 verified on anvil; the public Vercel demo runs one-shot ticks after each crash). Watchdog on testnet not hosted for the live demo (panel shows offline). Panel owner txs from a browser wallet not required for the public demo.
+- **ENS is live on Sepolia:** `guardian.airbag.eth` resolves with Hedera wallet / topic / caps; the panel Identity card verifies against Hedera. Agent `status` / `lastAction` writes need the testnet agent loop with `ENS_NAME` set (Sepolia gas already funded).
 
 ## Docs
 

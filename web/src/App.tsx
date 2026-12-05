@@ -6,7 +6,7 @@ import { Feed } from "./Feed.tsx";
 import { Guardrails } from "./Guardrails.tsx";
 import { useDeployTime, useLiquidations, useNow, usePosition, useTopic } from "./hooks.ts";
 import { ago, consensusMs, liquidationsFor } from "./lib.ts";
-import { Position, Skeleton } from "./Position.tsx";
+import { Skeleton } from "./Position.tsx";
 import { TestIt } from "./TestIt.tsx";
 import { useInjectedWallet } from "./wallet.ts";
 
@@ -125,17 +125,9 @@ export function App() {
             <span className="muted">Wallet on chain {wallet.chainId}; it will be asked to switch to 296 on send.</span>
           ) : null}
         </p>
-        <TestIt
-          snap={pos.snap}
-          twinLiquidated={liquidationsFor(liquidations.events, dep.unguarded).count > 0}
-          now={now}
-          onDone={() => {
-            pos.refresh();
-            liquidations.refresh();
-          }}
-        />
         <CrashTest
           snap={pos.snap}
+          history={pos.history}
           liquidations={liquidations}
           wallet={wallet}
           onTx={() => {
@@ -145,7 +137,6 @@ export function App() {
         />
         <div className="grid">
           <div className="col">
-            <Position snap={pos.snap} history={pos.history} />
             <Guardrails snap={pos.snap} account={isOwner ? wallet.account : undefined} onTx={pos.refresh} />
             <Alerts alerts={alerts} now={now} />
             <Suspense fallback={<Skeleton title="Agent identity" />}>
@@ -160,6 +151,16 @@ export function App() {
       <footer className="muted small">
         Data: Hedera JSON-RPC relay and mirror node (testnet), ENS on Sepolia. Log and record text is shown as plain text.
       </footer>
+      {/* Dock sits over the page so Crash test HF stays in view while demo buttons are pressed. */}
+      <TestIt
+        snap={pos.snap}
+        twinLiquidated={liquidationsFor(liquidations.events, dep.unguarded).count > 0}
+        now={now}
+        onDone={() => {
+          pos.refresh();
+          liquidations.refresh();
+        }}
+      />
       <Toasts alerts={alerts} />
     </>
   );

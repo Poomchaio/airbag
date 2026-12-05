@@ -48,8 +48,8 @@ No hard-coded values: everything starts from the ENS name (default `VITE_ENS_NAM
 
 ## Acceptance criteria
 
-- [ ] `guardian.airbag.eth` resolves on Sepolia with the records above (setup verified end to end on an anvil fork of Sepolia; the live run is an owner TODO: needs Sepolia ETH and the owner keystore)
-- [ ] Agent updates `status` and `lastAction` automatically after an action and on pause (updater verified on the fork: one coalesced `multicall(setText)` tx, unchanged values send nothing, a key without the grant is reported once; full agent run against live Sepolia not done)
+- [x] `guardian.airbag.eth` resolves on Sepolia with the records above (live 2026-12-05: Universal Resolver returns `hedera.wallet` / `hedera.hcsTopic` / `status=active`; also verified end to end on an anvil fork earlier)
+- [ ] Agent updates `status` and `lastAction` automatically after an action and on pause (updater verified on the fork: one coalesced `multicall(setText)` tx, unchanged values send nothing, a key without the grant is reported once; live Sepolia grant for the agent key is in place; full agent loop write against live Sepolia not yet recorded)
 - [x] Control Panel shows green when records match Hedera, red with reason when they don't (test by editing one record): verified in the browser against the fork + live Hedera testnet; owner edit of `policy.maxPerTx` to 900 -> red "mUSDC: record 900, wallet 500"; setup rerun restored it
 - [x] Works from the name alone, no hard-coded addresses (unknown name -> "Name not found on Sepolia ENS (no resolver)", invalid name -> "Not a valid ENS name.")
 - [ ] (Could) UAID registered; agent includes it in every HCS message (out of scope for the deadline)

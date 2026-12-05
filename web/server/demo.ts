@@ -272,16 +272,16 @@ async function liquidateTwin(c: Ctx, out: DemoResponse) {
     read<bigint>(c, "mUSDC", "allowance", [c.liquidator.account.address, d.pool]),
   ]);
   const hf = acct[5];
-  if (acct[1] === 0n) throw new Refused("The twin has no debt left to liquidate. Reset to rebuild it.");
-  if (hf >= 10n ** 18n) throw new Refused(`The twin's HF is ${Number(formatUnits(hf, 18)).toFixed(3)} (>= 1), so the pool would refuse. Crash the price first, or reset if it was already liquidated.`);
+  if (acct[1] === 0n) throw new Refused("Without Airbag has no debt left. Reset to rebuild it.");
+  if (hf >= 10n ** 18n) throw new Refused(`Without Airbag HF is ${Number(formatUnits(hf, 18)).toFixed(3)} (>= 1), so the pool would refuse. Crash the price first, or reset if it was already liquidated.`);
   const need = debt / 2n; // MockLendingPool close factor: one call covers at most 50% of the debt
   if (balance < need) throw new Refused("The demo liquidator is out of mUSDC. Press Reset to top it up.");
   if (allowance < need) await send(c, "liquidator", { label: "Liquidator approves mUSDC to the pool", to: "mUSDC", fn: "approve", args: [d.pool, LIQUIDATOR_APPROVAL] });
   const args = [d.mWETH, d.mUSDC, d.unguarded, LIQUIDATOR_APPROVAL] as const;
-  const { result } = await send(c, "liquidator", { label: "Liquidate the unguarded twin", to: "pool", fn: "liquidate", args });
+  const { result } = await send(c, "liquidator", { label: "Liquidate Without Airbag", to: "pool", fn: "liquidate", args });
   const [covered, seized] = result as readonly [bigint, bigint];
   const fmt = (v: bigint, dec: number) => Number(formatUnits(v, dec)).toLocaleString("en-US", { maximumFractionDigits: 4 });
-  out.note = `Twin liquidated at HF ${Number(formatUnits(hf, 18)).toFixed(3)}: ${fmt(covered, 6)} mUSDC debt covered, ${fmt(seized, 18)} mWETH collateral taken (incl. 10% bonus).`;
+  out.note = `Without Airbag liquidated at HF ${Number(formatUnits(hf, 18)).toFixed(3)}: ${fmt(covered, 6)} mUSDC debt covered, ${fmt(seized, 18)} mWETH collateral taken (incl. 10% bonus).`;
 }
 
 /** Simulation only: never sends. The pool's refusal (HealthFactorNotBelowOne) is the expected outcome. */
