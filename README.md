@@ -159,7 +159,7 @@ The rest of the panel: It reads the testnet Guardrail Wallet every 8s and the HC
 **3. Run the whole crash on your machine (~5 min, no keys, no LLM key needed).** Needs Foundry, Node 22.18+ and pnpm 10:
 
 ```bash
-git clone <this repo> && cd airbag
+git clone https://github.com/Poomchaio/airbag.git && cd airbag
 git submodule update --init --recursive && pnpm install
 pnpm demo d1     # 40% crash: agent rescues the wallet, the twin is liquidated, the wallet is not
 pnpm demo d3     # news prompt injection: watchdog pauses the wallet
@@ -172,7 +172,7 @@ Each scenario starts its own anvil, deploys, seeds, prints PASS / FAIL per check
 Prerequisites: Foundry (forge / cast / anvil), Node 22.18+ (runs `.ts` directly), pnpm 10.
 
 ```bash
-git clone <this repo> && cd airbag
+git clone https://github.com/Poomchaio/airbag.git && cd airbag
 git submodule update --init --recursive     # forge-std, OpenZeppelin v5.1.0
 pnpm install
 pnpm contracts:test                         # Foundry tests
